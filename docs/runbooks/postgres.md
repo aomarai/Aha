@@ -1,7 +1,32 @@
 # Runbook: PostgreSQL connections and settings
 
-Provisioning, backups and the restore drill are tracked in #107; this page covers how the bot uses
-the database so that sizing is not guesswork.
+This page covers how the bot uses the database so that sizing is not guesswork.
+
+## Provisioning
+
+Each environment (staging and production) runs its own PostgreSQL 17 as a one-replica StatefulSet
+with its own volume, in the homelab repository (`apps/aha-db`, `apps/aha-staging-db`). It is plain
+PostgreSQL, not CloudNativePG and not a shared instance: a single small database does not need an
+operator, and separate instances keep staging from touching production data.
+
+## Backups
+
+A nightly `pg_dump` (03:17 UTC, 14 days kept) writes to its own volume, and Longhorn copies that
+volume to an NFS server outside the cluster at 03:47 UTC (production only, 14 kept). If the cluster
+is lost the newest off-cluster copy is at most about 24.5 hours old, so expect to lose up to that much
+data (RPO, longer if a nightly job failed), and minutes to restore a database this size (RTO).
+
+Restore drills: 2026-11-14, and 2026-11-28 on the current schema in both staging and production. Each
+restores the newest dump into a scratch database on the same server, checks that `schema_migrations`
+and the tables are there, and drops it; it does not run the bot's smoke test against the restored
+data. The same day a restore from the off-cluster copy (a scratch volume made from the NFS backup)
+was read back. The manifests, the drill pod and the recovery steps are in the homelab repository,
+`apps/aha/README.md` (section "Backups and the restore drill"). Run the drill again after a major
+schema or storage change and record the date there.
+
+The bot connects as `aha_app` (data changes only). In the deployment, `aha migrate` runs as a Job that
+is given the `aha_migrate` URL, the only role that can change the schema; with the bot's own
+`DATABASE_URL` it would run as `aha_app` and fail on DDL.
 
 ## Configuration
 
