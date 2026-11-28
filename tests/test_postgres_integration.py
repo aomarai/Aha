@@ -10,6 +10,7 @@ uses pytest-asyncio; the rest of the suite drives coroutines with ``asyncio.run`
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -30,6 +31,7 @@ from aha.dbmigrate import (
     require_current,
     status,
 )
+from aha.eventstore import EventLimitError, EventStore
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
 from aha.identify import IdentifyCoordinator
 from aha.jobstore import JobStore
@@ -442,9 +444,14 @@ async def test_forgetme_removes_every_row_belonging_to_the_user(
     queue = QueueStore(store._db)
     await queue.add(1, video_id="dQw4w9WgXcQ", title="t", length_ms=1, requester_id=7, limit=5)
     await queue.add(1, video_id="dQw4w9WgXcQ", title="t", length_ms=1, requester_id=8, limit=5)
-    result = await purge_user(store, settings_store, usage, shows, queue, 7)
+    events = EventStore(store._db)
+    hosted = await _event(events, host_id=7)  # their event goes
+    theirs = await _event(events, host_id=8)
+    await events.set_rsvp(theirs, 7, "going")  # their answer goes, the event stays
+    result = await purge_user(store, settings_store, usage, shows, queue, events, 7)
 
-    assert result == UserPurge(jobs=2, settings=2, usage=1, shows=0, tracks=1)
+    assert result == UserPurge(jobs=2, settings=2, usage=1, shows=0, tracks=1, events=2)
+    assert await events.get(hosted) is None and await events.get(theirs) is not None
     assert await usage.consume(8, 1) is None  # the other user's counter survived
     assert await store.count("reminder", 7) == 0
     assert [job.id for job in await store.list_for_user("reminder", 8, 10)] == [keep]
@@ -942,3 +949,239 @@ async def test_the_database_rejects_anything_that_is_not_a_video_id(store: JobSt
         with pytest.raises(asyncpg.CheckViolationError):
             await _enqueue(_queue(store), video=bad)
     await _enqueue(_queue(store), video="a-b_C-d_E-f")  # hyphens and underscores are fine
+
+
+# ----------------------------------------------------------------------------- events
+
+
+def _events(store: JobStore) -> EventStore:
+    return EventStore(store._db)
+
+
+class _JobRow:
+    def __init__(self, job_id: int, payload: str) -> None:
+        self.id = job_id
+        self.payload: dict[str, Any] = json.loads(payload)
+
+
+async def _event_jobs(store: JobStore, guild_id: int) -> list[_JobRow]:
+    """The scheduled jobs of kind ``event`` that belong to a guild."""
+    async with store._db.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, payload FROM scheduled_jobs WHERE kind = 'event' AND guild_id = $1 "
+            "ORDER BY id",
+            guild_id,
+        )
+    return [_JobRow(row["id"], row["payload"]) for row in rows]
+
+
+async def _event(
+    events: EventStore,
+    *,
+    guild_id: int = 1,
+    host_id: int = 7,
+    title: str = "Game night",
+    guild_limit: int = 25,
+    host_limit: int = 10,
+) -> int:
+    return await events.create(
+        guild_id=guild_id,
+        channel_id=2,
+        host_id=host_id,
+        title=title,
+        description="Bring snacks",
+        starts_at=_later(86400),
+        lead_seconds=3600,
+        locale="de",
+        run_at=_later(82800),
+        payload={"stage": "remind"},
+        guild_limit=guild_limit,
+        host_limit=host_limit,
+    )
+
+
+async def test_creating_an_event_schedules_its_first_step(store: JobStore) -> None:
+    events = _events(store)
+
+    event_id = await _event(events)
+
+    event = await events.get(event_id)
+    assert event is not None
+    assert (event.guild_id, event.host_id, event.title, event.status) == (
+        1,
+        7,
+        "Game night",
+        "open",
+    )
+    assert event.message_id is None and event.job_id is not None
+    jobs = await _event_jobs(store, 1)
+    assert [(j.id, j.payload) for j in jobs] == [
+        (event.job_id, {"stage": "remind", "event_id": event_id})
+    ]
+
+    await events.set_message(event_id, 555)
+    reread = await events.get(event_id)
+    assert reread is not None and reread.message_id == 555
+
+
+async def test_the_open_event_limits_hold_per_guild_and_per_host(store: JobStore) -> None:
+    events = _events(store)
+    await _event(events, host_limit=2, guild_limit=3)
+    await _event(events, host_limit=2, guild_limit=3)
+
+    with pytest.raises(EventLimitError) as host:
+        await _event(events, host_limit=2, guild_limit=3)
+    assert (host.value.scope, host.value.limit) == ("host", 2)
+
+    await _event(events, host_id=8, host_limit=2, guild_limit=3)
+    with pytest.raises(EventLimitError) as guild:
+        await _event(events, host_id=9, host_limit=2, guild_limit=3)
+    assert guild.value.scope == "guild"
+
+    await _event(events, guild_id=2, host_limit=2, guild_limit=3)  # another server is unaffected
+    assert len(await events.list_upcoming(1, 10)) == 3
+
+
+async def test_concurrent_creates_cannot_all_slip_under_the_limit(store: JobStore) -> None:
+    events = _events(store)
+
+    results = await asyncio.gather(
+        *[_event(events, host_id=h, host_limit=10, guild_limit=3) for h in range(8)],
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(r, int) for r in results) == 3
+    assert sum(isinstance(r, EventLimitError) for r in results) == 5
+    assert len(await events.list_upcoming(1, 10)) == 3
+
+
+async def test_answers_are_upserted_and_summarised(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+
+    assert await events.set_rsvp(event_id, 10, "going", guests=2, note="late")
+    assert await events.set_rsvp(event_id, 11, "maybe", guests=5, note="ignored")
+    assert await events.set_rsvp(event_id, 12, "no")
+    assert await events.set_rsvp(event_id, 10, "going", guests=1)  # changes the first answer
+
+    summary = await events.summary(event_id)
+    assert [(r.user_id, r.guests, r.note) for r in summary.going] == [(10, 1, "")]
+    assert [(r.user_id, r.guests, r.note) for r in summary.maybe] == [(11, 0, "")]
+    assert [r.user_id for r in summary.no] == [12]
+    assert summary.headcount == 2
+    await events.set_rsvp(event_id, 10, "no")
+    assert (await events.summary(event_id)).going == []
+    answer = await events.get_rsvp(event_id, 11)
+    assert answer is not None and answer.response == "maybe"
+    assert await events.get_rsvp(event_id, 99) is None
+    with pytest.raises(ValueError, match="unknown"):
+        await events.set_rsvp(event_id, 10, "perhaps")
+
+
+async def test_nobody_can_answer_a_closed_or_missing_event(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+
+    cancelled = await events.cancel(event_id)
+
+    assert cancelled is not None and cancelled.status == "cancelled" and cancelled.job_id is None
+    assert await events.set_rsvp(event_id, 10, "going") is False
+    assert await events.set_rsvp(999, 10, "going") is False
+    assert await events.cancel(event_id) is None  # already cancelled
+    assert await _event_jobs(store, 1) == []  # its job is gone
+    assert await events.list_upcoming(1, 10) == []
+
+
+async def test_a_started_event_takes_no_more_answers(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    event = await events.get(event_id)
+    assert event is not None and event.job_id is not None
+
+    assert await events.advance(
+        event_id, event.job_id, _later(86400 * 8), {"stage": "purge"}, status="started"
+    )
+
+    started = await events.get(event_id)
+    assert started is not None and started.status == "started"
+    assert await events.set_rsvp(event_id, 10, "going") is False
+
+
+async def test_advancing_an_event_swaps_the_job_exactly_once(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    first = await events.get(event_id)
+    assert first is not None and first.job_id is not None
+
+    assert await events.advance(event_id, first.job_id, _later(100), {"stage": "start"})
+    assert not await events.advance(event_id, first.job_id, _later(100), {"stage": "start"})
+
+    second = await events.get(event_id)
+    assert second is not None and second.job_id not in (None, first.job_id)
+    assert second.status == "open"  # no status given: unchanged
+    # The old job is deleted by the scheduler when its handler returns; here it still exists.
+    ids = {job.id for job in await _event_jobs(store, 1)}
+    assert ids == {first.job_id, second.job_id}
+
+
+async def test_dropping_deletes_the_event_and_its_answers_only_for_the_live_job(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    event = await events.get(event_id)
+    assert event is not None and event.job_id is not None
+    await events.set_rsvp(event_id, 10, "going")
+
+    assert not await events.drop(event_id, event.job_id + 1000)
+    assert await events.get(event_id) is not None
+    assert await events.drop(event_id, event.job_id)
+
+    assert await events.get(event_id) is None
+    assert (await events.summary(event_id)).going == []  # the answers went with it
+
+
+async def test_a_user_sees_their_own_open_events(store: JobStore) -> None:
+    events = _events(store)
+    one = await _event(events, title="One")
+    two = await _event(events, title="Two", guild_id=2)
+    await events.set_rsvp(one, 10, "going", guests=3, note="hi")
+    await events.set_rsvp(two, 10, "maybe")
+
+    mine = await events.list_for_user(10, 1, 10)
+
+    assert [(e.title, r.response, r.guests, r.note) for e, r in mine] == [("One", "going", 3, "hi")]
+    assert await events.list_for_user(99, 1, 10) == []
+
+
+async def test_forgetting_a_user_removes_their_answers_and_the_events_they_host(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+    hosted = await _event(events, host_id=7)
+    other = await _event(events, host_id=8)
+    await events.set_rsvp(hosted, 7, "going")
+    await events.set_rsvp(other, 7, "maybe")
+    await events.set_rsvp(other, 9, "going")
+
+    removed = await events.purge_user(7)
+
+    assert removed == 3  # their two answers (one cascades with the event) and the hosted event
+    assert await events.get(hosted) is None
+    assert await events.get_rsvp(other, 7) is None
+    assert [r.user_id for r in (await events.summary(other)).going] == [9]
+    remaining = {job.payload["event_id"] for job in await _event_jobs(store, 1)}
+    assert remaining == {other}  # the hosted event's job is gone too
+
+
+async def test_a_departed_guild_loses_its_events_answers_and_jobs(store: JobStore) -> None:
+    events = _events(store)
+    gone = await _event(events, guild_id=1)
+    kept = await _event(events, guild_id=2)
+    await events.set_rsvp(gone, 10, "going")
+
+    assert await events.purge_guild(1) == 1
+
+    assert await events.get(gone) is None and await events.get(kept) is not None
+    assert await _event_jobs(store, 1) == []
+    assert len(await _event_jobs(store, 2)) == 1

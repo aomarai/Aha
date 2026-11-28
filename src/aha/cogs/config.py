@@ -21,6 +21,7 @@ from discord.ext import commands
 from aha import embeds
 from aha.bot import AhaBot
 from aha.commands import hybrid_command
+from aha.eventstore import EventStore
 from aha.guildsettings import PROTECTED_COMMANDS, GuildSettingsCache
 from aha.i18n import locale_of, t
 from aha.jobstore import Job, JobStore
@@ -62,11 +63,13 @@ class Config(commands.Cog):
         store: JobStore | None = None,
         shows: ShowStore | None = None,
         queue: QueueStore | None = None,
+        events: EventStore | None = None,
     ) -> None:
         self.bot = bot
         self._jobs = store if store is not None else (JobStore(bot.db) if bot.db else None)
         self._shows = shows if shows is not None else (ShowStore(bot.db) if bot.db else None)
         self._queue = queue if queue is not None else (QueueStore(bot.db) if bot.db else None)
+        self._events = events if events is not None else (EventStore(bot.db) if bot.db else None)
 
     def _settings(self) -> GuildSettingsCache | None:
         return self.bot.guild_settings
@@ -193,6 +196,8 @@ class Config(commands.Cog):
             await self._shows.purge_guild(guild_id)
         if self._queue is not None:
             await self._queue.purge_guild(guild_id)
+        if self._events is not None:
+            await self._events.purge_guild(guild_id)
         await self._jobs.purge_guild(guild_id)
         log.info("Deleted the data of departed guild %s", guild_id)
 

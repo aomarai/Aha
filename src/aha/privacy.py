@@ -14,11 +14,21 @@ __all__ = ["GUILD_TABLES", "USER_TABLES", "UserPurge", "purge_user"]
 
 #: Tables :func:`purge_user` clears (those with a user column in the data inventory).
 USER_TABLES = frozenset(
-    {"scheduled_jobs", "guild_settings", "summarize_usage", "show_subscriptions", "voice_queue"}
+    {
+        "scheduled_jobs",
+        "guild_settings",
+        "summarize_usage",
+        "show_subscriptions",
+        "voice_queue",
+        "events",
+        "event_rsvps",
+    }
 )
 
 #: Tables the departed-guild purge clears (those with a guild column in the data inventory).
-GUILD_TABLES = frozenset({"scheduled_jobs", "guild_settings", "show_subscriptions", "voice_queue"})
+GUILD_TABLES = frozenset(
+    {"scheduled_jobs", "guild_settings", "show_subscriptions", "voice_queue", "events"}
+)
 
 
 class _Jobs(Protocol):
@@ -46,6 +56,11 @@ class _Queue(Protocol):
         """Delete the tracks a user queued."""
 
 
+class _Events(Protocol):
+    async def purge_user(self, user_id: int) -> int:
+        """Delete a user's event answers and the events they host."""
+
+
 @dataclass(frozen=True, slots=True)
 class UserPurge:
     """What a deletion removed."""
@@ -60,10 +75,18 @@ class UserPurge:
     shows: int
     #: Voice queue tracks (``/play``) deleted.
     tracks: int
+    #: Event answers (``/event``) and events you host deleted.
+    events: int
 
 
 async def purge_user(
-    jobs: _Jobs, settings: _Settings, usage: _Usage, shows: _Shows, queue: _Queue, user_id: int
+    jobs: _Jobs,
+    settings: _Settings,
+    usage: _Usage,
+    shows: _Shows,
+    queue: _Queue,
+    events: _Events,
+    user_id: int,
 ) -> UserPurge:
     """Delete everything stored about ``user_id`` and report how much there was.
 
@@ -76,4 +99,5 @@ async def purge_user(
         usage=await usage.purge_user(user_id),
         shows=await shows.purge_user(user_id),
         tracks=await queue.purge_user(user_id),
+        events=await events.purge_user(user_id),
     )

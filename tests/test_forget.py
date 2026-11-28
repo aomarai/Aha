@@ -76,6 +76,16 @@ class FakeQueue:
         return self.count
 
 
+class FakeEvents:
+    def __init__(self, count: int = 3) -> None:
+        self.count = count
+        self.users: list[int] = []
+
+    async def purge_user(self, user_id: int) -> int:
+        self.users.append(user_id)
+        return self.count
+
+
 class FakeSettings:
     def __init__(self, count: int = 2) -> None:
         self.count = count
@@ -88,12 +98,13 @@ class FakeSettings:
 
 def test_purge_user_clears_every_store_and_reports_the_counts() -> None:
     jobs, settings, usage, shows = FakeJobs(3), FakeSettings(2), FakeUsage(5), FakeShows(4)
-    queue = FakeQueue(7)
+    queue, events = FakeQueue(7), FakeEvents(6)
 
-    result = asyncio.run(purge_user(jobs, settings, usage, shows, queue, 33))
+    result = asyncio.run(purge_user(jobs, settings, usage, shows, queue, events, 33))
 
-    assert result == UserPurge(jobs=3, settings=2, usage=5, shows=4, tracks=7)
-    assert (jobs.users, settings.users, usage.users, shows.users, queue.users) == (
+    assert result == UserPurge(jobs=3, settings=2, usage=5, shows=4, tracks=7, events=6)
+    assert (jobs.users, settings.users, usage.users, shows.users, queue.users, events.users) == (
+        [33],
         [33],
         [33],
         [33],
@@ -124,6 +135,7 @@ def test_subscriptions_are_purged_last_so_a_racing_watch_is_still_removed() -> N
             Ordered("usage"),
             Ordered("shows"),
             Ordered("queue"),
+            Ordered("events"),
             1,
         )
     )
@@ -138,12 +150,15 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "summarize_usage",
         "show_subscriptions",
         "voice_queue",
+        "events",
+        "event_rsvps",
     } == USER_TABLES
     assert {
         "scheduled_jobs",
         "guild_settings",
         "show_subscriptions",
         "voice_queue",
+        "events",
     } == GUILD_TABLES
 
 
@@ -232,7 +247,7 @@ def test_a_button_is_rebuilt_from_its_custom_id_alone() -> None:
 
 def test_a_confirmed_click_deletes_the_invokers_data(monkeypatch: pytest.MonkeyPatch) -> None:
     jobs, settings, shows = FakeJobs(4), FakeSettings(1), FakeShows(6)
-    queue = FakeQueue(2)
+    queue, events = FakeQueue(2), FakeEvents(5)
     database = Named()
     seen: list[Any] = []
 
@@ -262,17 +277,30 @@ def test_a_confirmed_click_deletes_the_invokers_data(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(forget_module, "UsageStore", make_usage)
     monkeypatch.setattr(forget_module, "ShowStore", make_shows)
     monkeypatch.setattr(forget_module, "QueueStore", make_queue)
+
+    def make_events(db: Any) -> FakeEvents:
+        seen.append(db)
+        return events
+
+    monkeypatch.setattr(forget_module, "EventStore", make_events)
     interaction = interaction_with(FakeBot(db=database))
 
     click(ForgetButton(33, int(NOW) + 10), interaction)
 
-    assert seen == [database] * 5  # all five stores sit on the bot's own pool
-    assert (jobs.users, settings.users, shows.users, queue.users) == ([33], [33], [33], [33])
+    assert seen == [database] * 6  # all six stores sit on the bot's own pool
+    assert (jobs.users, settings.users, shows.users, queue.users, events.users) == (
+        [33],
+        [33],
+        [33],
+        [33],
+        [33],
+    )
     (edited,) = interaction.edited
     assert edited["view"] is None  # the button is gone, so it cannot be pressed twice
     assert edited["embed"].description == (
         "Done. Deleted 4 reminder(s) and scheduled job(s), stopped 6 show subscription(s), "
-        "removed 2 queued track(s) and removed your id from 1 server setting(s)."
+        "removed 2 queued track(s), removed 5 event answer(s) and event(s) you host, and "
+        "removed your id from 1 server setting(s)."
     )
 
 
@@ -283,6 +311,7 @@ def test_a_click_at_exactly_the_expiry_still_works(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(forget_module, "UsageStore", lambda db: FakeUsage())
     monkeypatch.setattr(forget_module, "ShowStore", lambda db: FakeShows())
     monkeypatch.setattr(forget_module, "QueueStore", lambda db: FakeQueue())
+    monkeypatch.setattr(forget_module, "EventStore", lambda db: FakeEvents())
     interaction = interaction_with(FakeBot(db=Named()))
 
     click(ForgetButton(33, int(NOW)), interaction)
@@ -297,6 +326,7 @@ def test_an_expired_confirmation_deletes_nothing(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(forget_module, "UsageStore", lambda db: FakeUsage())
     monkeypatch.setattr(forget_module, "ShowStore", lambda db: FakeShows())
     monkeypatch.setattr(forget_module, "QueueStore", lambda db: FakeQueue())
+    monkeypatch.setattr(forget_module, "EventStore", lambda db: FakeEvents())
     interaction = interaction_with(FakeBot(db=Named()))
 
     click(ForgetButton(33, int(NOW) - 1), interaction)
@@ -373,13 +403,15 @@ def test_the_confirm_click_answers_in_german(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(forget_module, "UsageStore", lambda db: FakeUsage())
     monkeypatch.setattr(forget_module, "ShowStore", lambda db: FakeShows())
     monkeypatch.setattr(forget_module, "QueueStore", lambda db: FakeQueue())
+    monkeypatch.setattr(forget_module, "EventStore", lambda db: FakeEvents())
     interaction = interaction_with(FakeBot(db=Named()))
     interaction.locale = discord.Locale.german
 
     click(ForgetButton(33, int(NOW) + 10), interaction)
     assert interaction.edited[0]["embed"].description == (
         "Fertig. 2 Erinnerung(en) und geplante Aufgabe(n) gelöscht, 4 Serien-Abo(s) beendet, "
-        "7 Titel aus der Warteschlange entfernt und deine ID aus 1 Servereinstellung(en) entfernt."
+        "7 Titel aus der Warteschlange entfernt, 3 Event-Antwort(en) und selbst veranstaltete(s) "
+        "Event(s) entfernt und deine ID aus 1 Servereinstellung(en) entfernt."
     )
 
     expired = interaction_with(FakeBot(db=Named()))
