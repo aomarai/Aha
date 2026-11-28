@@ -619,3 +619,59 @@ def test_an_explicit_queue_store_is_used_as_given(monkeypatch: pytest.MonkeyPatc
     cog = Config(cast("Any", FakeBot(FakeSettings(), db=Named())), None, None, cast("Any", queue))
 
     assert cast("Any", cog)._queue is queue
+
+
+def test_the_purge_also_clears_the_events_of_the_departed_guild() -> None:
+    events = FakeQueue()  # the same shape: ``purge_guild(guild_id)`` records the call
+    cog = Config(
+        cast("Any", FakeBot(FakeSettings())),
+        cast("Any", FakeJobs()),
+        None,
+        None,
+        cast("Any", events),
+    )
+
+    asyncio.run(cog.purge_guild(purge_job()))
+
+    assert events.purged == [11]
+
+
+def test_a_rejoined_guild_keeps_its_events() -> None:
+    events = FakeQueue()
+    bot = FakeBot(FakeSettings())
+    bot.guilds[11] = Named(id=11)
+    cog = Config(cast("Any", bot), cast("Any", FakeJobs()), None, None, cast("Any", events))
+
+    asyncio.run(cog.purge_guild(purge_job()))
+
+    assert events.purged == []
+
+
+def test_the_cog_builds_the_event_store_on_the_bots_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[Any] = []
+
+    def make_events(db: Any) -> str:
+        built.append(db)
+        return "events"
+
+    monkeypatch.setattr(config_module, "EventStore", make_events)
+    database = Named()
+
+    cog = Config(cast("Any", FakeBot(FakeSettings(), db=database)))
+
+    assert built == [database]
+    assert cast("Any", cog)._events == "events"
+    assert cast("Any", Config(cast("Any", FakeBot(FakeSettings()))))._events is None
+
+
+def test_an_explicit_event_store_is_used_as_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config_module, "EventStore", lambda db: "built")
+    events = FakeQueue()
+
+    cog = Config(
+        cast("Any", FakeBot(FakeSettings(), db=Named())), None, None, None, cast("Any", events)
+    )
+
+    assert cast("Any", cog)._events is events

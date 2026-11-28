@@ -97,7 +97,7 @@ def test_mutants_covered_by_a_changed_test_file_and_every_unkilled_mutant_are_re
     assert json.loads(meta.read_text())["hash_by_function_name"] == {"f": "1"}  # kept as is
     assert message == (
         "cached campaign from abc1234: 1 changed test file(s) cover 2 function(s); "
-        "4 verdict(s) reset, 0 stale file(s) removed"
+        "4 verdict(s) reset, 0 stale file(s) removed, 0 data file(s) refreshed"
     )
 
 
@@ -175,7 +175,40 @@ def test_stale_copies_are_removed_and_current_sources_kept(tmp_path: Path) -> No
     assert meta.exists()
     assert (tmp_path / "mutants" / "src" / "aha" / "cogs" / "voice.py").exists()
     assert (tmp_path / "mutants" / "mutmut-stats.json").exists()
-    assert message.endswith("0 verdict(s) reset, 2 stale file(s) removed")
+    assert message.endswith("0 verdict(s) reset, 2 stale file(s) removed, 0 data file(s) refreshed")
+
+
+def test_a_changed_data_file_loses_its_cached_copy_so_mutmut_copies_it_again(
+    tmp_path: Path,
+) -> None:
+    meta = cache(tmp_path, codes={})
+    locales = tmp_path / "mutants" / "src" / "aha" / "locales"
+    migrations = tmp_path / "mutants" / "src" / "aha" / "migrations"
+    locales.mkdir()
+    migrations.mkdir()
+    changed, untouched = locales / "de.json", locales / "en-US.json"
+    changed.write_text("{}")
+    untouched.write_text("{}")
+    (migrations / "0007_events.sql").write_text("")
+    for source in ("locales/de.json", "locales/en-US.json", "migrations/0007_events.sql"):
+        original = tmp_path / "src" / "aha" / source
+        original.parent.mkdir(parents=True, exist_ok=True)
+        original.write_text("{}")
+    git, _ = git_reporting(
+        "src/aha/locales/de.json\nsrc/aha/migrations/0007_events.sql\nsrc/aha/cogs/voice.py\n"
+        "src/aha/locales/new.json\ndocs/commands.md\n"
+    )
+
+    message = inv.prepare(tmp_path, git)
+
+    assert not changed.exists()  # mutmut copies the new one on its next start
+    assert not (migrations / "0007_events.sql").exists()
+    assert untouched.exists()  # not in the diff: kept
+    assert (
+        tmp_path / "mutants" / "src" / "aha" / "cogs" / "voice.py"
+    ).exists()  # mutmut handles .py
+    assert meta.exists()
+    assert message.endswith("2 data file(s) refreshed")
 
 
 def test_run_git_returns_output_or_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

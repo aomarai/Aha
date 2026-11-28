@@ -19,6 +19,7 @@ from aha import embeds
 from aha.bot import AhaBot
 from aha.commands import hybrid_command
 from aha.components import require_invoker
+from aha.eventstore import EventStore
 from aha.guildsettings_store import GuildSettingsStore
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import JobStore
@@ -92,6 +93,7 @@ class ForgetButton(
             UsageStore(bot.db),
             ShowStore(bot.db),
             QueueStore(bot.db),
+            EventStore(bot.db),
             self.owner_id,
         )
         text = t(
@@ -100,6 +102,7 @@ class ForgetButton(
             jobs=result.jobs,
             shows=result.shows,
             tracks=result.tracks,
+            events=result.events,
             settings=result.settings,
         )
         await edit_message(interaction, embed=embeds.success(text), view=None)
