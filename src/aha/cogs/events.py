@@ -1,0 +1,634 @@
+"""Event sign-ups: ``/event``, ``/events``, ``/myevents`` and ``/cancelevent`` (#183).
+
+``/event`` opens a modal (title, date and time, timezone, description) and posts an event card in
+the channel with three buttons: Going, Maybe and Can't go. Going opens a second small modal for the
+number of guests and a note; the other two answer at once. Every answer re-renders the card from the
+database, so what people see is always the stored state.
+
+Nothing about an event lives in memory. A button's ``custom_id`` carries only the answer and the
+event id (``aha:rsvp:<answer>:<event id>``), registered as a dynamic item, so a click that lands on
+another pod or after a restart works (docs/components.md, rule 1). A modal is the one exception
+(rule 5): it is in memory for as long as it takes someone to fill it in. The create modal carries
+only the lead time, and the Going modal only the event id; ``on_submit`` reads everything else from
+the database again, so a stale modal can at worst be refused.
+
+The reminder, start and purge steps run as scheduled jobs: see :func:`setup` and
+:mod:`aha.eventstore`.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Awaitable
+from datetime import UTC, datetime, timedelta
+from typing import Any, ClassVar
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from aha import embeds, logctx
+from aha.bot import AhaBot
+from aha.commands import hybrid_command
+from aha.durations import DurationError, parse_duration
+from aha.eventstore import Event, EventLimitError, EventStore, Rsvp, Summary
+from aha.eventtime import WhenError, parse_when, resolve_zone
+from aha.i18n import DEFAULT_LOCALE, locale_of, t
+from aha.replies import edit_message, reply, respond
+from aha.textutil import clip, plain
+
+__all__ = [
+    "DEFAULT_LEAD",
+    "GUEST_LIMIT",
+    "MAX_LEAD",
+    "MAX_OPEN_GUILD",
+    "MAX_OPEN_HOST",
+    "CreateModal",
+    "Events",
+    "GoingModal",
+    "RsvpButton",
+    "render",
+    "rsvp_view",
+    "setup",
+]
+
+log = logging.getLogger(__name__)
+
+#: Most open events a server, and one host in it, may have.
+MAX_OPEN_GUILD = 25
+MAX_OPEN_HOST = 10
+
+#: How long before the start the reminder goes out, unless the host says otherwise, and its limit.
+DEFAULT_LEAD = timedelta(hours=1)
+MAX_LEAD = timedelta(days=7)
+
+#: Most guests one person may bring, and the longest note and description.
+GUEST_LIMIT = 9
+NOTE_LIMIT = 200
+DESCRIPTION_LIMIT = 1000
+TITLE_LIMIT = 100
+
+#: How many events a list shows, and Discord's cap on autocomplete choices.
+LIST_LIMIT = 10
+_CHOICES = 25
+
+#: Room for the people of one answer in an embed field (Discord allows 1024 characters).
+_FIELD_ROOM = 1000
+
+ANSWERS = ("going", "maybe", "no")
+
+
+def utcnow() -> datetime:
+    """Return the current time in UTC (a seam for tests)."""
+    return datetime.now(UTC)
+
+
+def _unix(moment: datetime) -> int:
+    return int(moment.timestamp())
+
+
+def _person(rsvp: Rsvp) -> str:
+    """One line for one answer: the mention, the guests they bring and their note."""
+    text = f"<@{rsvp.user_id}>"
+    if rsvp.guests:
+        text += f" (+{rsvp.guests})"
+    if rsvp.note:
+        text += f" · {clip(plain(rsvp.note), 40)}"
+    return text
+
+
+def _people(answers: list[Rsvp], locale: str) -> str:
+    """The people who gave one answer, as many as fit in an embed field, then "+N more"."""
+    if not answers:
+        return t("events.nobody", locale)
+    shown: list[str] = []
+    used = 0
+    for index, rsvp in enumerate(answers):
+        line = _person(rsvp)
+        more = t("events.more", locale, count=len(answers) - index)
+        if used + len(line) + 1 + len(more) > _FIELD_ROOM:
+            shown.append(more)
+            break
+        shown.append(line)
+        used += len(line) + 1
+    return "\n".join(shown)
+
+
+def render(event: Event, summary: Summary, locale: str = DEFAULT_LOCALE) -> discord.Embed:
+    """The event card, built from stored data only (never from what a click said)."""
+    unix = _unix(event.starts_at)
+    notice = {
+        "cancelled": t("events.card_cancelled", locale),
+        "started": t("events.card_started", locale),
+    }.get(event.status)
+    description = plain(clip(event.description, DESCRIPTION_LIMIT))
+    if notice:
+        description = f"**{notice}**\n\n{description}".strip()
+    fields = [
+        (t("events.card_when", locale), f"<t:{unix}:F> (<t:{unix}:R>)", False),
+        (t("events.card_host", locale), f"<@{event.host_id}>", True),
+        (
+            t("events.card_going", locale, count=summary.headcount),
+            _people(summary.going, locale),
+            True,
+        ),
+        (
+            t("events.card_maybe", locale, count=len(summary.maybe)),
+            _people(summary.maybe, locale),
+            True,
+        ),
+        (
+            t("events.card_no", locale, count=len(summary.no)),
+            _people(summary.no, locale),
+            True,
+        ),
+    ]
+    builder = embeds.warning if event.status == "cancelled" else embeds.info
+    return builder(description, title=plain(clip(event.title, TITLE_LIMIT)), fields=fields)
+
+
+class RsvpButton(
+    discord.ui.DynamicItem[discord.ui.Button[Any]],
+    template=r"aha:rsvp:(?P<answer>going|maybe|no):(?P<event>\d+)",
+):
+    """Going, Maybe and Can't go under an event card.
+
+    The ``custom_id`` is ``aha:rsvp:<answer>:<event id>``; everything else is read from the
+    database on each click.
+    """
+
+    _STYLES: ClassVar[dict[str, discord.ButtonStyle]] = {
+        "going": discord.ButtonStyle.success,
+        "maybe": discord.ButtonStyle.secondary,
+        "no": discord.ButtonStyle.danger,
+    }
+
+    def __init__(self, answer: str, event_id: int, locale: str = DEFAULT_LOCALE) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=t(f"events.button_{answer}", locale),
+                style=self._STYLES[answer],
+                custom_id=f"aha:rsvp:{answer}:{event_id}",
+            )
+        )
+        self.answer = answer
+        self.event_id = event_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction[Any],
+        item: discord.ui.Item[Any],
+        match: re.Match[str],
+        /,
+    ) -> RsvpButton:
+        """Rebuild the button from a ``custom_id`` that matched the template."""
+        return cls(match["answer"], int(match["event"]))
+
+    async def callback(self, interaction: discord.Interaction[Any]) -> None:
+        """Open the Going modal, or record Maybe and Can't go right away."""
+        logctx.bind_interaction(interaction)
+        locale = locale_of(interaction)
+        if self.answer == "going":
+            # Opening a modal must be the first response, so no database work happens before it.
+            await interaction.response.send_modal(GoingModal(self.event_id, locale))
+            return
+        cog = interaction.client.get_cog("Events")
+        if not isinstance(cog, Events):
+            await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
+            return
+        await cog.answer(interaction, self.event_id, self.answer)
+
+
+async def _guard(interaction: discord.Interaction[Any], what: str, work: Awaitable[None]) -> None:
+    """Run ``work``; if it fails unexpectedly, log it and still answer the person.
+
+    A modal's own ``on_error`` cannot be overridden in a type-correct way, and without it a failure
+    leaves Discord showing "Something went wrong" with nothing in our logs.
+    """
+    try:
+        await work
+    except Exception:
+        log.exception("%s failed", what)
+        try:
+            message = embeds.error(t("events.failed", locale_of(interaction)))
+            await respond(interaction, embed=message, ephemeral=True)
+        except discord.HTTPException:
+            log.warning("Could not tell the user that %s failed", what)
+
+
+def _field(label: str, **options: Any) -> tuple[discord.ui.Label[Any], discord.ui.TextInput[Any]]:
+    """A labelled text box for a modal (``TextInput.label`` is deprecated in favour of a Label)."""
+    box: discord.ui.TextInput[Any] = discord.ui.TextInput(**options)
+    return discord.ui.Label(text=label, component=box), box
+
+
+def rsvp_view(event_id: int, locale: str = DEFAULT_LOCALE) -> discord.ui.View:
+    """The three buttons for an event card."""
+    view = discord.ui.View(timeout=None)
+    for answer in ANSWERS:
+        view.add_item(RsvpButton(answer, event_id, locale))
+    return view
+
+
+class GoingModal(discord.ui.Modal):
+    """Asks how many guests and an optional note when someone presses Going."""
+
+    def __init__(self, event_id: int, locale: str = DEFAULT_LOCALE) -> None:
+        super().__init__(title=t("events.going_title", locale), timeout=300)
+        # In memory on purpose (docs/components.md, rule 5): it holds only the event id.
+        self.event_id = event_id
+        guests, self.guests_input = _field(
+            t("events.guests_label", locale, limit=GUEST_LIMIT),
+            default="0",
+            max_length=2,
+            required=False,
+        )
+        note, self.note_input = _field(
+            t("events.note_label", locale),
+            style=discord.TextStyle.paragraph,
+            max_length=NOTE_LIMIT,
+            required=False,
+        )
+        self.add_item(guests)
+        self.add_item(note)
+
+    async def on_submit(self, interaction: discord.Interaction[Any]) -> None:
+        """Record the answer, unless the guest count is not a number from 0 to 9."""
+        logctx.bind_interaction(interaction)
+        locale = locale_of(interaction)
+        raw = (self.guests_input.value or "0").strip() or "0"
+        if not raw.isascii() or not raw.isdigit() or int(raw) > GUEST_LIMIT:
+            message = t("events.guests_invalid", locale, limit=GUEST_LIMIT)
+            await respond(interaction, embed=embeds.error(message), ephemeral=True)
+            return
+        cog = interaction.client.get_cog("Events")
+        if not isinstance(cog, Events):
+            await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
+            return
+        note = " ".join((self.note_input.value or "").split())
+        await _guard(
+            interaction,
+            "Answering Going",
+            cog.answer(interaction, self.event_id, "going", guests=int(raw), note=note),
+        )
+
+
+class CreateModal(discord.ui.Modal):
+    """The form behind ``/event``: title, date and time, timezone and description."""
+
+    def __init__(self, lead: timedelta, locale: str = DEFAULT_LOCALE) -> None:
+        super().__init__(title=t("events.create_title", locale), timeout=600)
+        # In memory on purpose (docs/components.md, rule 5): it holds only the lead time.
+        self.lead = lead
+        rows = [
+            _field(t("events.field_title", locale), max_length=TITLE_LIMIT),
+            _field(
+                t("events.field_when", locale),
+                placeholder=t("events.when_placeholder", locale),
+                max_length=40,
+            ),
+            _field(t("events.field_zone", locale), default="UTC", max_length=40, required=False),
+            _field(
+                t("events.field_description", locale),
+                style=discord.TextStyle.paragraph,
+                max_length=DESCRIPTION_LIMIT,
+                required=False,
+            ),
+        ]
+        self.name_input = rows[0][1]
+        self.when_input = rows[1][1]
+        self.zone_input = rows[2][1]
+        self.description_input = rows[3][1]
+        for label, _ in rows:
+            self.add_item(label)
+
+    async def on_submit(self, interaction: discord.Interaction[Any]) -> None:
+        """Validate the form, create the event and post its card."""
+        logctx.bind_interaction(interaction)
+        cog = interaction.client.get_cog("Events")
+        if not isinstance(cog, Events):
+            locale = locale_of(interaction)
+            await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
+            return
+        form = cog.create(
+            interaction,
+            title=" ".join(self.name_input.value.split()),
+            when=self.when_input.value,
+            zone=self.zone_input.value or "",
+            description=self.description_input.value or "",
+            lead=self.lead,
+        )
+        await _guard(interaction, "Creating an event", form)
+
+
+class Events(commands.Cog):
+    """Create events, collect answers, list and cancel them."""
+
+    def __init__(self, bot: AhaBot, store: EventStore | None = None) -> None:
+        self.bot = bot
+        self._store = store if store is not None else (EventStore(bot.db) if bot.db else None)
+
+    async def _require_store(self, ctx: commands.Context[commands.Bot]) -> EventStore | None:
+        """Return the store, or tell the user events are off in this deployment."""
+        if self._store is None:
+            await reply(
+                ctx, embed=embeds.error(t("events.unavailable", locale_of(ctx))), ephemeral=True
+            )
+        return self._store
+
+    # -- /event -----------------------------------------------------------------------------------
+
+    @hybrid_command(
+        name="event",
+        description="Create an event people can sign up for.",
+        extras={"category": "Info"},
+    )
+    @app_commands.describe(lead="How long before the start to remind people, like 30m or 1d.")
+    @app_commands.default_permissions(manage_events=True)
+    @app_commands.checks.has_permissions(manage_events=True)
+    @commands.guild_only()
+    @commands.has_permissions(manage_events=True)
+    @commands.cooldown(1, 30, commands.BucketType.user)
+    async def event(self, ctx: commands.Context[commands.Bot], lead: str = "1h") -> None:
+        """Open the create form (a modal, so only a slash command can show it)."""
+        locale = locale_of(ctx)
+        if await self._require_store(ctx) is None:
+            return
+        if ctx.interaction is None:
+            await reply(ctx, embed=embeds.error(t("events.slash_only", locale)), ephemeral=True)
+            return
+        try:
+            delay = parse_duration(lead)
+        except DurationError:
+            delay = None
+        if delay is None or delay > MAX_LEAD:
+            message = t("events.lead_invalid", locale, limit="7d")
+            await reply(ctx, embed=embeds.error(message), ephemeral=True)
+            return
+        await ctx.interaction.response.send_modal(CreateModal(delay, locale))
+
+    async def create(
+        self,
+        interaction: discord.Interaction[Any],
+        *,
+        title: str,
+        when: str,
+        zone: str,
+        description: str,
+        lead: timedelta,
+    ) -> None:
+        """Create the event from the submitted form and post its card in this channel."""
+        locale = locale_of(interaction)
+        store = self._store
+        if store is None or interaction.guild_id is None or interaction.channel_id is None:
+            await respond(
+                interaction, embed=embeds.error(t("events.unavailable", locale)), ephemeral=True
+            )
+            return
+        now = utcnow()
+        try:
+            starts_at = parse_when(when, resolve_zone(zone), now)
+        except WhenError as error:
+            await respond(interaction, embed=embeds.error(t(error.key, locale)), ephemeral=True)
+            return
+        if not title:
+            await respond(
+                interaction, embed=embeds.error(t("events.title_empty", locale)), ephemeral=True
+            )
+            return
+        remind_at = starts_at - lead
+        stage, run_at = (
+            ("remind", remind_at)
+            if remind_at > now + timedelta(minutes=1)
+            else (
+                "start",
+                starts_at,
+            )
+        )
+        try:
+            event_id = await store.create(
+                guild_id=interaction.guild_id,
+                channel_id=interaction.channel_id,
+                host_id=interaction.user.id,
+                title=title,
+                description=description.strip(),
+                starts_at=starts_at,
+                lead_seconds=int(lead.total_seconds()),
+                locale=locale,
+                run_at=run_at,
+                payload={"stage": stage},
+                guild_limit=MAX_OPEN_GUILD,
+                host_limit=MAX_OPEN_HOST,
+            )
+        except EventLimitError as error:
+            key = "events.limit_guild" if error.scope == "guild" else "events.limit_host"
+            message = t(key, locale, limit=error.limit)
+            await respond(interaction, embed=embeds.error(message), ephemeral=True)
+            return
+        event = await store.get(event_id)
+        if event is None:  # deleted in the instant since it was created
+            await respond(
+                interaction, embed=embeds.error(t("events.failed", locale)), ephemeral=True
+            )
+            return
+        try:
+            await respond(
+                interaction,
+                embed=render(event, Summary([], [], []), locale),
+                view=rsvp_view(event_id, locale),
+            )
+            card = await interaction.original_response()
+        except discord.HTTPException:
+            log.warning("Could not post the card of event %s; cancelling it", event_id)
+            await store.cancel(event_id)
+            return
+        await store.set_message(event_id, card.id)
+
+    # -- answering --------------------------------------------------------------------------------
+
+    async def answer(
+        self,
+        interaction: discord.Interaction[Any],
+        event_id: int,
+        response: str,
+        *,
+        guests: int = 0,
+        note: str = "",
+    ) -> None:
+        """Record someone's answer, redraw the card, and tell them privately what they said."""
+        locale = locale_of(interaction)
+        store = self._store
+        if store is None:
+            await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
+            return
+        event = await store.get(event_id)
+        if event is None:
+            await respond(interaction, embed=embeds.error(t("events.gone", locale)), ephemeral=True)
+            return
+        if event.guild_id != interaction.guild_id or not await store.set_rsvp(
+            event_id, interaction.user.id, response, guests=guests, note=note
+        ):
+            await respond(
+                interaction, embed=embeds.error(t("events.closed", locale)), ephemeral=True
+            )
+            return
+        summary = await store.summary(event_id)
+        await edit_message(interaction, embed=render(event, summary, event.locale))
+        text = t(f"events.answered_{response}", locale, title=plain(clip(event.title, 60)))
+        await respond(interaction, embed=embeds.success(text), ephemeral=True)
+
+    # -- lists ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _line(event: Event, extra: str = "") -> str:
+        unix = _unix(event.starts_at)
+        url = (
+            f"https://discord.com/channels/{event.guild_id}/{event.channel_id}/{event.message_id}"
+            if event.message_id
+            else ""
+        )
+        title = plain(clip(event.title, 60))
+        label = f"[{title}]({url})" if url else title
+        return f"{label} · <t:{unix}:R>{extra}"
+
+    @hybrid_command(
+        name="events",
+        description="List this server's upcoming events.",
+        extras={"category": "Info"},
+    )
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def events(self, ctx: commands.Context[commands.Bot]) -> None:
+        """List the server's open events, soonest first (private to the asker)."""
+        store = await self._require_store(ctx)
+        if store is None or ctx.guild is None:
+            return
+        locale = locale_of(ctx)
+        upcoming = await store.list_upcoming(ctx.guild.id, LIST_LIMIT)
+        if not upcoming:
+            await reply(ctx, embed=embeds.info(t("events.list_none", locale)), ephemeral=True)
+            return
+        text = "\n".join(self._line(event) for event in upcoming)
+        await reply(
+            ctx, embed=embeds.info(text, title=t("events.list_title", locale)), ephemeral=True
+        )
+
+    @hybrid_command(
+        name="myevents",
+        description="List the events you answered.",
+        extras={"category": "Info"},
+    )
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def myevents(self, ctx: commands.Context[commands.Bot]) -> None:
+        """List the open events of this server the invoker answered, with their answer."""
+        store = await self._require_store(ctx)
+        if store is None or ctx.guild is None:
+            return
+        locale = locale_of(ctx)
+        mine = await store.list_for_user(ctx.author.id, ctx.guild.id, LIST_LIMIT)
+        if not mine:
+            await reply(ctx, embed=embeds.info(t("events.mine_none", locale)), ephemeral=True)
+            return
+        lines = []
+        for event, rsvp in mine:
+            answer = t(f"events.button_{rsvp.response}", locale)
+            guests = f" (+{rsvp.guests})" if rsvp.guests else ""
+            lines.append(self._line(event, f" · **{answer}**{guests}"))
+        await reply(
+            ctx,
+            embed=embeds.info("\n".join(lines), title=t("events.mine_title", locale)),
+            ephemeral=True,
+        )
+
+    # -- /cancelevent -----------------------------------------------------------------------------
+
+    @staticmethod
+    def _may_cancel(event: Event, user: Any) -> bool:
+        """The host, or anyone with Manage Events, may cancel an event."""
+        permissions = getattr(user, "guild_permissions", None)
+        return event.host_id == user.id or bool(permissions and permissions.manage_events)
+
+    @hybrid_command(
+        name="cancelevent",
+        description="Cancel one of your events.",
+        extras={"category": "Info"},
+    )
+    @app_commands.describe(event="The event to cancel.")
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def cancelevent(self, ctx: commands.Context[commands.Bot], event: str) -> None:
+        """Cancel an open event: the card loses its buttons and its jobs are deleted."""
+        store = await self._require_store(ctx)
+        if store is None or ctx.guild is None:
+            return
+        locale = locale_of(ctx)
+        found = await store.get(int(event)) if event.strip().isdigit() else None
+        if found is None or found.guild_id != ctx.guild.id or found.status != "open":
+            await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
+            return
+        if not self._may_cancel(found, ctx.author):
+            await reply(ctx, embed=embeds.error(t("events.cancel_denied", locale)), ephemeral=True)
+            return
+        cancelled = await store.cancel(found.id)
+        if cancelled is None:  # someone else cancelled it a moment ago
+            await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
+            return
+        await self.refresh_card(cancelled)
+        title = plain(clip(cancelled.title, 60))
+        await reply(
+            ctx, embed=embeds.success(t("events.cancelled", locale, title=title)), ephemeral=True
+        )
+
+    @cancelevent.autocomplete("event")
+    async def cancel_autocomplete(
+        self, interaction: discord.Interaction[Any], current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Offer the open events this person may cancel (the value is the event id)."""
+        store = self._store
+        if store is None or interaction.guild_id is None:
+            return []
+        needle = current.strip().lower()
+        choices = []
+        for event in await store.list_upcoming(interaction.guild_id, 100):
+            if not self._may_cancel(event, interaction.user):
+                continue
+            if needle and needle not in event.title.lower():
+                continue
+            label = f"{event.title} · {event.starts_at:%Y-%m-%d %H:%M} UTC"
+            choices.append(app_commands.Choice(name=clip(label, 100), value=str(event.id)))
+        return choices[:_CHOICES]
+
+    # -- the card ---------------------------------------------------------------------------------
+
+    async def refresh_card(self, event: Event, *, buttons: bool = False) -> None:
+        """Redraw an event's card from the database. A missing channel or message is not an error.
+
+        ``buttons=False`` removes the buttons (the event was cancelled or has started).
+        """
+        store = self._store
+        if store is None or event.message_id is None:
+            return
+        try:
+            channel = self.bot.get_channel(event.channel_id) or await self.bot.fetch_channel(
+                event.channel_id
+            )
+            if not isinstance(channel, discord.abc.Messageable):
+                return
+            message = await channel.fetch_message(event.message_id)
+            summary = await store.summary(event.id)
+            await message.edit(
+                embed=render(event, summary, event.locale),
+                view=rsvp_view(event.id, event.locale) if buttons else None,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException as error:
+            log.info("Could not update the card of event %s: %s", event.id, error)
+
+
+async def setup(bot: AhaBot) -> None:
+    """Add the cog and register the persistent buttons."""
+    bot.add_dynamic_items(RsvpButton)
+    await bot.add_cog(Events(bot))

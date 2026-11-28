@@ -63,6 +63,7 @@ COG_MODULES: tuple[str, ...] = (
     "aha.cogs.web",
     "aha.cogs.remind",
     "aha.cogs.shows",
+    "aha.cogs.events",
     "aha.cogs.voice",
     "aha.cogs.playback",
     "aha.cogs.config",

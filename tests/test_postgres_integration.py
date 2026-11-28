@@ -1185,3 +1185,20 @@ async def test_a_departed_guild_loses_its_events_answers_and_jobs(store: JobStor
     assert await events.get(gone) is None and await events.get(kept) is not None
     assert await _event_jobs(store, 1) == []
     assert len(await _event_jobs(store, 2)) == 1
+
+
+async def test_an_open_event_whose_job_is_gone_can_still_be_cancelled_and_purged(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+    lost = await _event(events)
+    other = await _event(events, guild_id=2, host_id=8)
+    async with store._db.acquire() as conn:
+        await conn.execute("DELETE FROM scheduled_jobs")
+        await conn.execute("UPDATE events SET job_id = NULL")
+
+    cancelled = await events.cancel(lost)
+
+    assert cancelled is not None and cancelled.status == "cancelled"
+    assert await events.purge_guild(2) == 1  # no job to delete, the event still goes
+    assert await events.get(other) is None
