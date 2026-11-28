@@ -102,17 +102,20 @@ def _people(answers: list[Rsvp], locale: str) -> str:
     """The people who gave one answer, as many as fit in an embed field, then "+N more"."""
     if not answers:
         return t("events.nobody", locale)
-    shown: list[str] = []
+    lines = [_person(rsvp) for rsvp in answers]
+    everyone = "\n".join(lines)
+    if len(everyone) <= _FIELD_ROOM:
+        return everyone
+    count = len(lines)
+    shown = 0  # the "+N more" marker alone always fits; add a line while it still does after it
     used = 0
-    for index, rsvp in enumerate(answers):
-        line = _person(rsvp)
-        more = t("events.more", locale, count=len(answers) - index)
-        if used + len(line) + 1 + len(more) > _FIELD_ROOM:
-            shown.append(more)
+    for line in lines[:-1]:  # all of them fit only if ``everyone`` did, which returned above
+        marker = t("events.more", locale, count=count - shown - 1)
+        if used + len(line) + 1 + len(marker) > _FIELD_ROOM:
             break
-        shown.append(line)
         used += len(line) + 1
-    return "\n".join(shown)
+        shown += 1
+    return "\n".join([*lines[:shown], t("events.more", locale, count=count - shown)])
 
 
 def render(event: Event, summary: Summary, locale: str = DEFAULT_LOCALE) -> discord.Embed:
