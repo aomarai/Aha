@@ -62,9 +62,14 @@ def parse_when(text: str, zone: zoneinfo.ZoneInfo, now: datetime) -> datetime:
     if match:
         year, month, day, hour, minute = (int(part) for part in match.groups())
         try:
-            start = datetime(year, month, day, hour, minute, tzinfo=zone).astimezone(UTC)
+            local = datetime(year, month, day, hour, minute, tzinfo=zone)
+            start = local.astimezone(UTC)
         except ValueError:
             raise WhenError("events.when_invalid") from None
+        except OverflowError:  # year 1 or 9999 in a zone that pushes it out of range
+            raise WhenError("events.when_far") from None
+        if start.astimezone(zone).replace(tzinfo=None) != local.replace(tzinfo=None):
+            raise WhenError("events.when_gap")  # clocks skip this time (spring forward)
     else:
         try:
             start = now + parse_duration(cleaned.removeprefix("in ").strip())

@@ -37,7 +37,7 @@ from aha.eventstore import KIND, Event, EventLimitError, EventStore, Rsvp, Summa
 from aha.eventtime import WhenError, parse_when, resolve_zone
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import Job
-from aha.replies import edit_message, reply, respond
+from aha.replies import reply, respond
 from aha.textutil import clip, plain
 
 __all__ = [
@@ -79,6 +79,12 @@ PURGE_AFTER = timedelta(days=7)
 #: many messages are sent (the rest of a very large event is not pinged).
 _MENTION_ROOM = 1600
 _REMINDER_MESSAGES = 5
+
+#: The longest event id typed to /cancelevent (a Postgres bigint has 19 digits).
+_ID_DIGITS = 18
+
+#: How many events a list reads before hiding those in channels the person cannot see.
+_SCAN_LIMIT = 100
 
 #: How many events a list shows, and Discord's cap on autocomplete choices.
 LIST_LIMIT = 10
@@ -212,7 +218,9 @@ class RsvpButton(
         if not isinstance(cog, Events):
             await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
             return
-        await cog.answer(interaction, self.event_id, self.answer)
+        await _guard(
+            interaction, "Answering an event", cog.answer(interaction, self.event_id, self.answer)
+        )
 
 
 async def _guard(interaction: discord.Interaction[Any], what: str, work: Awaitable[None]) -> None:
@@ -471,9 +479,15 @@ class Events(commands.Cog):
         guests: int = 0,
         note: str = "",
     ) -> None:
-        """Record someone's answer, redraw the card, and tell them privately what they said."""
+        """Record someone's answer, redraw the card, and tell them privately what they said.
+
+        The interaction is acknowledged first (the database may be slow, and Discord wants an answer
+        within three seconds), and the card is read again after it was drawn: two people answering
+        at the same moment on different pods must not leave the card showing a stale list.
+        """
         locale = locale_of(interaction)
         store = self._store
+        await interaction.response.defer()
         if store is None:
             await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
             return
@@ -489,7 +503,16 @@ class Events(commands.Cog):
             )
             return
         summary = await store.summary(event_id)
-        await edit_message(interaction, embed=render(event, summary, event.locale))
+        await interaction.edit_original_response(
+            embed=render(event, summary, event.locale),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        latest = await store.summary(event_id)
+        if latest != summary:  # someone else answered while this card was being drawn
+            await interaction.edit_original_response(
+                embed=render(event, latest, event.locale),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         text = t(f"events.answered_{response}", locale, title=plain(clip(event.title, 60)))
         await respond(interaction, embed=embeds.success(text), ephemeral=True)
 
@@ -504,8 +527,20 @@ class Events(commands.Cog):
             else ""
         )
         title = plain(clip(event.title, 60))
-        label = f"[{title}]({url})" if url else title
+        # ``plain`` leaves square brackets alone: a title could close the label and add a link.
+        escaped = title.replace("[", "\\[").replace("]", "\\]")
+        label = f"[{escaped}]({url})" if url else title
         return f"{label} · <t:{unix}:R>{extra}"
+
+    @staticmethod
+    def _visible(guild: Any, member: Any, events: list[Event]) -> list[Event]:
+        """The events in channels the person can see (a title must not leak from a private one)."""
+        shown = []
+        for event in events:
+            channel = guild.get_channel_or_thread(event.channel_id)
+            if channel is not None and channel.permissions_for(member).view_channel:
+                shown.append(event)
+        return shown
 
     @hybrid_command(
         name="events",
@@ -520,7 +555,9 @@ class Events(commands.Cog):
         if store is None or ctx.guild is None:
             return
         locale = locale_of(ctx)
-        upcoming = await store.list_upcoming(ctx.guild.id, LIST_LIMIT)
+        upcoming = self._visible(
+            ctx.guild, ctx.author, await store.list_upcoming(ctx.guild.id, _SCAN_LIMIT)
+        )[:LIST_LIMIT]
         if not upcoming:
             await reply(ctx, embed=embeds.info(t("events.list_none", locale)), ephemeral=True)
             return
@@ -542,7 +579,9 @@ class Events(commands.Cog):
         if store is None or ctx.guild is None:
             return
         locale = locale_of(ctx)
-        mine = await store.list_for_user(ctx.author.id, ctx.guild.id, LIST_LIMIT)
+        answered = await store.list_for_user(ctx.author.id, ctx.guild.id, _SCAN_LIMIT)
+        allowed = {e.id for e in self._visible(ctx.guild, ctx.author, [e for e, _ in answered])}
+        mine = [(event, rsvp) for event, rsvp in answered if event.id in allowed][:LIST_LIMIT]
         if not mine:
             await reply(ctx, embed=embeds.info(t("events.mine_none", locale)), ephemeral=True)
             return
@@ -579,7 +618,9 @@ class Events(commands.Cog):
         if store is None or ctx.guild is None:
             return
         locale = locale_of(ctx)
-        found = await store.get(int(event)) if event.strip().isdigit() else None
+        wanted = event.strip()
+        valid = wanted.isascii() and wanted.isdigit() and len(wanted) <= _ID_DIGITS
+        found = await store.get(int(wanted)) if valid else None
         if found is None or found.guild_id != ctx.guild.id or found.status != "open":
             await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
             return

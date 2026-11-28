@@ -848,3 +848,228 @@ def test_a_started_card_loses_its_buttons_and_says_so() -> None:
     (edit,) = channel.edits
     assert edit["view"] is None
     assert (edit["embed"].description or "").startswith("**This event has started.**")
+
+
+# ----------------------------------------------------------------------------- review follow-ups
+
+
+def test_the_interaction_is_acknowledged_before_any_database_work() -> None:
+    order: list[str] = []
+    store = FakeStore()
+    store.events[41] = make_event(id=41)
+    original_get = store.get
+
+    async def get(event_id: int) -> Any:
+        order.append("database")
+        return await original_get(event_id)
+
+    store.get = get  # type: ignore[method-assign]
+    cog = make(store)
+    interaction = EventInteraction(cog)
+    original_defer = interaction.response.defer
+
+    async def defer(**kwargs: Any) -> None:
+        order.append("defer")
+        await original_defer(**kwargs)
+
+    interaction.response.defer = defer  # type: ignore[method-assign]
+
+    run(cog.answer(as_interaction(interaction), 41, "maybe"))
+
+    assert order[0] == "defer" and "database" in order
+    assert interaction.deferred == [False]  # a plain acknowledgement, no "thinking" message
+
+
+def test_a_card_drawn_while_someone_else_answered_is_drawn_again() -> None:
+    class Racing(FakeStore):
+        calls = 0
+
+        async def summary(self, event_id: int) -> Summary:
+            Racing.calls += 1
+            if Racing.calls == 1:  # the first read is taken before B's answer lands
+                return Summary([], [], [])
+            return await super().summary(event_id)
+
+    store = Racing()
+    store.events[41] = make_event(id=41)
+    store.rsvps[(41, 99)] = Rsvp(99, "going", 0, "")
+    cog = make(store)
+    interaction = EventInteraction(cog, user_id=77)
+
+    run(cog.answer(as_interaction(interaction), 41, "maybe"))
+
+    first, second = [fields_of(e["embed"]) for e in interaction.edited]
+    assert first[t("events.card_going", "en-US", count=0)] == t("events.nobody", "en-US")
+    assert "<@99>" in second[t("events.card_going", "en-US", count=1)]  # the second read has B
+
+
+def test_a_card_that_did_not_change_is_drawn_once() -> None:
+    store = FakeStore()
+    store.events[41] = make_event(id=41)
+    cog = make(store)
+    interaction = EventInteraction(cog)
+
+    run(cog.answer(as_interaction(interaction), 41, "maybe"))
+
+    assert len(interaction.edited) == 1
+
+
+def test_a_failing_maybe_click_apologises_instead_of_failing_silently(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store = FakeStore()
+
+    async def boom(event_id: int) -> Any:
+        raise RuntimeError("database fell over")
+
+    store.get = boom  # type: ignore[method-assign]
+    cog = make(store)
+    interaction = EventInteraction(cog)
+    german(interaction)
+
+    with caplog.at_level(logging.ERROR):
+        run(RsvpButton("maybe", 41).callback(as_interaction(interaction)))
+
+    assert error_text(interaction) == t("events.failed", "de")
+    assert "Answering an event failed" in [r.getMessage() for r in caplog.records]
+
+
+def _server_with(
+    ctx: StubContext, hidden: tuple[int, ...] = (), unknown: tuple[int, ...] = ()
+) -> None:
+    class _Channel:
+        def __init__(self, channel_id: int) -> None:
+            self.id = channel_id
+
+        def permissions_for(self, member: Any) -> discord.Permissions:
+            return discord.Permissions(view_channel=self.id not in hidden)
+
+    cast("Any", ctx.guild).get_channel_or_thread = lambda channel_id: (
+        None if channel_id in unknown else _Channel(channel_id)
+    )
+
+
+def test_a_list_hides_events_in_channels_the_person_cannot_see() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, title="Open one", channel_id=20)
+    store.events[2] = make_event(id=2, title="Staff only", channel_id=21)
+    store.events[3] = make_event(id=3, title="Gone channel", channel_id=22)
+    for event_id in (1, 2, 3):
+        store.rsvps[(event_id, 33)] = Rsvp(33, "going", 0, "")
+    cog = make(store)
+    for name in ("events", "myevents"):
+        ctx = StubContext()
+        _server_with(ctx, hidden=(21,), unknown=(22,))
+
+        command(cog, name, ctx)
+
+        shown = ctx.replies[0][1]["embed"].description
+        assert "Open one" in shown
+        assert "Staff only" not in shown and "Gone channel" not in shown
+
+
+def test_a_list_with_only_hidden_events_looks_empty() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, channel_id=21)
+    store.rsvps[(1, 33)] = Rsvp(33, "going", 0, "")
+    cog = make(store)
+    for name, key in (("events", "events.list_none"), ("myevents", "events.mine_none")):
+        ctx = StubContext()
+        _server_with(ctx, hidden=(21,))
+
+        command(cog, name, ctx)
+
+        assert text(ctx) == t(key, "en-US")
+
+
+def test_a_title_cannot_close_its_link_label_and_open_another_link() -> None:
+    event = make_event(title="a](https://evil.example) b [c", message_id=5)
+
+    line = Events._line(event)
+
+    assert line.startswith(
+        "[a\\](https://evil.example) b \\[c](https://discord.com/channels/11/22/5)"
+    )
+    assert line.count("](") == 2  # the escaped one in the label, and the real link
+
+
+@pytest.mark.parametrize("value", ["²", "٣", "9" * 30, "1" * 19, " ", "1 2"])
+def test_odd_numbers_typed_to_cancelevent_are_not_found_not_a_crash(value: str) -> None:
+    cog = make(FakeStore())
+    ctx = StubContext()
+    cast("Any", ctx.author).id = 33
+    cast("Any", ctx.author).guild_permissions = discord.Permissions.none()
+
+    command(cog, "cancelevent", ctx, value)
+
+    assert text(ctx) == t("events.cancel_missing", "en-US")
+
+
+def test_the_longest_accepted_event_id_is_eighteen_digits() -> None:
+    store = FakeStore()
+    store.events[10**17] = make_event(id=10**17)
+    cog = make(store)
+    ctx = StubContext()
+    cast("Any", ctx.author).id = 33
+    cast("Any", ctx.author).guild_permissions = discord.Permissions.none()
+
+    command(cog, "cancelevent", ctx, str(10**17))
+
+    assert store.cancelled == [10**17]
+
+
+def test_a_time_the_clocks_skip_is_explained_in_the_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cog = make(FakeStore())
+    use(cog, monkeypatch)
+    interaction = EventInteraction(cog)
+    german(interaction)
+
+    create_directly(cog, interaction, when="2027-03-28 02:30", zone="Europe/Berlin")
+
+    assert error_text(interaction) == t("events.when_gap", "de")
+
+
+def test_every_redraw_of_the_card_pings_nobody_and_uses_the_events_language() -> None:
+    class Racing(FakeStore):
+        calls = 0
+
+        async def summary(self, event_id: int) -> Summary:
+            Racing.calls += 1
+            if Racing.calls == 1:
+                return Summary([], [], [])
+            return await super().summary(event_id)
+
+    store = Racing()
+    store.events[41] = make_event(id=41, locale="de")
+    store.rsvps[(41, 99)] = Rsvp(99, "going", 0, "")
+    cog = make(store)
+    interaction = EventInteraction(cog, user_id=77)
+
+    run(cog.answer(as_interaction(interaction), 41, "maybe"))
+
+    first, second = interaction.edited
+    for edit in (first, second):
+        allowed = edit["allowed_mentions"]
+        assert (allowed.everyone, allowed.users, allowed.roles) == (False, False, False)
+        assert t("events.card_when", "de") in fields_of(edit["embed"])  # the event's language
+
+
+def test_the_list_checks_the_view_permission_of_the_person_asking() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, channel_id=20)
+    cog = make(store)
+    asked: list[Any] = []
+
+    class _Channel:
+        def permissions_for(self, member: Any) -> discord.Permissions:
+            asked.append(member)
+            return discord.Permissions(view_channel=True)
+
+    ctx = StubContext()
+    cast("Any", ctx.guild).get_channel_or_thread = lambda channel_id: _Channel()
+
+    command(cog, "events", ctx)
+
+    assert asked == [ctx.author]

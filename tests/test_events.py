@@ -211,11 +211,18 @@ class EventInteraction(StubInteraction):
                 outer._response_done = True
                 outer.modals.append(modal)
 
+            async def defer(self, **kwargs: Any) -> None:
+                outer._response_done = True
+                outer.deferred.append(bool(kwargs.get("ephemeral", False)))
+
         self._response_done = False
         self.response = _Response()  # type: ignore[assignment]
 
     async def original_response(self) -> Posted:
         return Posted()
+
+    async def edit_original_response(self, **kwargs: Any) -> None:
+        self.edited.append(kwargs)
 
 
 def make(store: FakeStore | None = None, *, bot_db: bool = True) -> Events:
@@ -874,6 +881,21 @@ def test_both_modals_fit_discords_limits() -> None:
 # ----------------------------------------------------------------------------- lists
 
 
+def sees(ctx: StubContext, *, hidden: tuple[int, ...] = ()) -> None:
+    """Give the context's server a channel lookup; channels in ``hidden`` are not viewable."""
+
+    class _Channel:
+        def __init__(self, channel_id: int) -> None:
+            self.id = channel_id
+
+        def permissions_for(self, member: Any) -> discord.Permissions:
+            return discord.Permissions(view_channel=self.id not in hidden)
+
+    cast("Any", ctx.guild).get_channel_or_thread = lambda channel_id: (
+        None if channel_id == 404 else _Channel(channel_id)
+    )
+
+
 def test_the_server_list_shows_upcoming_events_privately() -> None:
     store = FakeStore()
     store.events[1] = make_event(
@@ -885,6 +907,7 @@ def test_the_server_list_shows_upcoming_events_privately() -> None:
     cog = make(store)
     ctx = StubContext()
 
+    sees(ctx)
     command(cog, "events", ctx)
 
     ((_, kwargs),) = ctx.replies
@@ -901,6 +924,7 @@ def test_an_empty_server_list_says_so() -> None:
     cog = make(FakeStore())
     ctx = StubContext()
 
+    sees(ctx)
     command(cog, "events", ctx)
 
     assert text(ctx).startswith("No upcoming events.")
@@ -915,6 +939,7 @@ def test_my_events_lists_my_answers() -> None:
     cog = make(store)
     ctx = StubContext()
 
+    sees(ctx)
     command(cog, "myevents", ctx)
 
     ((_, kwargs),) = ctx.replies
@@ -927,6 +952,7 @@ def test_my_events_when_there_is_nothing() -> None:
     cog = make(FakeStore())
     ctx = StubContext()
 
+    sees(ctx)
     command(cog, "myevents", ctx)
 
     assert text(ctx) == "You have not answered any upcoming event."

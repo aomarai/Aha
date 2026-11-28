@@ -221,7 +221,8 @@
     "events.cancel_missing": "I can't find an open event like that here.",
     "events.cancel_denied": "Only the host or someone with Manage Events can cancel this event.",
     "events.cancelled": "Cancelled **{title}**.",
-    "events.reminder": "**{title}** starts {when}.{card}"
+    "events.reminder": "**{title}** starts {when}.{card}",
+    "events.when_gap": "That time does not exist in that timezone (the clocks skip it). Pick another time."
   },
   "commands": {}
 }

@@ -78,3 +78,23 @@ def test_an_unknown_zone_is_refused(name: str) -> None:
     with pytest.raises(WhenError) as error:
         resolve_zone(name)
     assert error.value.key == "events.tz_invalid"
+
+
+def test_a_time_beyond_the_calendar_is_too_far_not_a_crash() -> None:
+    for text, zone in (
+        ("0001-01-01 00:00", zoneinfo.ZoneInfo("Asia/Tokyo")),  # earlier than UTC can show
+        ("9999-12-31 23:59", zoneinfo.ZoneInfo("America/Los_Angeles")),  # later than it can show
+    ):
+        with pytest.raises(WhenError) as error:
+            parse_when(text, zone, NOW)
+        assert error.value.key in {"events.when_far", "events.when_past"}
+
+
+def test_a_time_the_clocks_skip_is_refused_and_a_repeated_one_takes_the_first() -> None:
+    skipped = "2027-03-28 02:30"  # Berlin jumps from 02:00 to 03:00
+    with pytest.raises(WhenError) as error:
+        parse_when(skipped, BERLIN, NOW)
+    assert error.value.key == "events.when_gap"
+    # 02:30 on 2027-10-31 happens twice; the first one (summer time, UTC+2) is used.
+    assert parse_when("2027-10-31 02:30", BERLIN, NOW) == datetime(2027, 10, 31, 0, 30, tzinfo=UTC)
+    assert parse_when("2027-03-28 03:30", BERLIN, NOW) == datetime(2027, 3, 28, 1, 30, tzinfo=UTC)
