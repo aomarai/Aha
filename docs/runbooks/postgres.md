@@ -1,7 +1,19 @@
 # Runbook: PostgreSQL connections and settings
 
-Provisioning, backups and the restore drill are tracked in #107; this page covers how the bot uses
-the database so that sizing is not guesswork.
+This page covers how the bot uses the database so that sizing is not guesswork.
+
+## Backups
+
+A nightly `pg_dump` (03:17 UTC, 14 days kept) writes to its own volume, and Longhorn copies that
+volume to an NFS server outside the cluster at 03:47 UTC (14 kept). Expect to lose at most 24 hours of
+data (RPO) and to need minutes to restore a database this size (RTO). Restore drills were run on
+2026-11-14 and 2026-11-28 (the second on the current schema, and from the off-cluster copy). The
+manifests, the drill pod and the recovery steps are in the homelab repository, `apps/aha/README.md`
+(section "Backups and the restore drill"). Run the drill again after a major schema or storage
+change, and record the date there.
+
+The bot connects as `aha_app` (data changes only); `aha migrate` uses `aha_migrate`, the only role
+that can change the schema.
 
 ## Configuration
 
