@@ -6,6 +6,8 @@ for how a release is cut.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-28
+
 Event sign-ups. Migration 0007 applies on upgrade (`aha migrate` runs first); no new setting.
 
 ### Added

@@ -1,6 +1,6 @@
 [project]
 name = "aha"
-version = "0.2.1"
+version = "0.3.0"
 description = "Aha - a Discord bot (Python, discord.py, uv)."
 readme = "README.md"
 authors = [
