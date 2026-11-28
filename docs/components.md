@@ -37,6 +37,22 @@ current commands, edits the message, and returns a new set of buttons carrying t
 numbers. `tests/test_help.py` builds a button from a `custom_id` alone and clicks it on a fresh
 handler to prove it survives a restart.
 
+## Modals
+
+A modal (`discord.ui.Modal`) is a form, and it is in memory like a `View`: it is lost on a restart
+and cannot be registered as a dynamic item. The rule-5 exception covers it, with these limits:
+
+- **It carries one small value and nothing else.** `/event`'s create modal holds the reminder lead
+  time and its Going modal the event id; `on_submit` reads everything else from the database, so a
+  stale modal can at worst be refused.
+- **Opening it must be the first response** (`interaction.response.send_modal`), within three
+  seconds, so do no database work before it. Check what you need in `on_submit`.
+- **Text boxes go in a `discord.ui.Label`** (`TextInput.label` is deprecated). A modal has at most
+  five rows, a title of at most 45 characters and labels of at most 45.
+- **Answer every submit.** Modal `on_error` cannot be overridden in a type-correct way, so wrap the
+  work in a guard that logs and still replies (`aha.cogs.events._guard`).
+- A modal opened from a button on a message may edit that message (`edit_message`) as its response.
+
 ## Native polls and context menus
 
 Prefer Discord's own features over a custom component when one fits: `/poll` uses a native poll

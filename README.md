@@ -36,6 +36,7 @@ Slash commands only, no privileged intents, and built to scale out across shards
 |---|---|
 | **Voice playback** | `/play` a YouTube link, then `/queue`, `/skip`, `/pause`, `/resume`, `/stop`, `/remove` and `/nowplaying`, with buttons on the now-playing message. Audio runs on a [Lavalink](https://github.com/lavalink-devs/Lavalink) node; the queue lives in PostgreSQL and survives restarts. The bot leaves after `VOICE_IDLE_MINUTES` of silence, a pause or an empty channel. |
 | **Reminders** | `/remind`, `/reminders`, `/unremind`: durable, delivered by whichever pod is up, by ping or DM. |
+| **Events** | `/event` opens a form and posts an event card with **Going / Maybe / Can't go** buttons (Going asks for guests and a note). Everyone who answered Going or Maybe is reminded before the start. `/events`, `/myevents`, `/cancelevent`. Needs Manage Events to create; nothing is kept after the event. |
 | **TV episode alerts** | `/watch` a show and get told when each new episode airs (schedules from TVmaze). `/watching`, `/unwatch`. |
 | **Summaries** | `/summarize` and a message menu, powered by Claude. Off per server until an admin turns it on. |
 | **Everyday tools** | `/poll` (native Discord polls), `/roll`, `/coin`, `/8ball`, `/countdown`, `/time`, `/url` link previews, and a reaction counter. |
@@ -87,7 +88,7 @@ The core commands need nothing else. Each extra switches on with one setting:
 
 | To get | Set | Details |
 |---|---|---|
-| Reminders, show alerts, settings, the voice queue | `DATABASE_URL` | [Postgres runbook](docs/runbooks/postgres.md), [migrations](docs/migrations.md) |
+| Reminders, events, show alerts, settings, the voice queue | `DATABASE_URL` | [Postgres runbook](docs/runbooks/postgres.md), [migrations](docs/migrations.md) |
 | Voice playback | `LAVALINK_URL` and `LAVALINK_PASSWORD` | [Voice runbook](docs/runbooks/voice.md), [ADR 0002](docs/adr/0002-voice-playback.md) |
 | `/summarize` | `ANTHROPIC_API_KEY` | an admin then runs `/configure summaries on` |
 
