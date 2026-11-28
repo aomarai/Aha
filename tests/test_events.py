@@ -52,6 +52,9 @@ class FakeStore:
         self.rsvps: dict[tuple[int, int], Rsvp] = {}
         self.created: list[dict[str, Any]] = []
         self.cancelled: list[int] = []
+        self.purge_at: list[datetime] = []
+        self.advances: list[tuple[Any, ...]] = []
+        self.drops: list[tuple[int, int]] = []
         self.messages: dict[int, int] = {}
         self.limit: EventLimitError | None = None
         self.next_id = 1
@@ -113,11 +116,38 @@ class FakeStore:
             no=[r for r in mine if r.response == "no"],
         )
 
-    async def cancel(self, event_id: int) -> Event | None:
+    async def advance(
+        self,
+        event_id: int,
+        expected_job_id: int,
+        run_at: datetime,
+        payload: dict[str, Any],
+        *,
+        status: str | None = None,
+    ) -> bool:
+        event = self.events.get(event_id)
+        if event is None or event.job_id != expected_job_id:
+            return False
+        self.advances.append((event_id, expected_job_id, run_at, payload, status))
+        self.events[event_id] = replace_event(
+            event, job_id=expected_job_id + 100, status=status or event.status
+        )
+        return True
+
+    async def drop(self, event_id: int, expected_job_id: int) -> bool:
+        event = self.events.get(event_id)
+        if event is None or event.job_id != expected_job_id:
+            return False
+        self.drops.append((event_id, expected_job_id))
+        del self.events[event_id]
+        return True
+
+    async def cancel(self, event_id: int, purge_at: datetime) -> Event | None:
         event = self.events.get(event_id)
         if event is None or event.status != "open":
             return None
         self.cancelled.append(event_id)
+        self.purge_at.append(purge_at)
         self.events[event_id] = replace_event(event, status="cancelled", job_id=None)
         return self.events[event_id]
 
@@ -244,6 +274,8 @@ def test_the_fake_store_has_the_real_signatures() -> None:
         "set_rsvp",
         "summary",
         "cancel",
+        "advance",
+        "drop",
     ):
         real = inspect.signature(getattr(EventStore, name))
         fake = inspect.signature(getattr(FakeStore, name))
@@ -992,7 +1024,7 @@ def test_a_cancel_that_loses_a_race_says_the_event_is_gone() -> None:
     store = FakeStore()
     store.events[1] = make_event(id=1)
 
-    async def lost(event_id: int) -> None:
+    async def lost(event_id: int, purge_at: datetime) -> None:
         return None
 
     store.cancel = lost  # type: ignore[method-assign]
@@ -1125,12 +1157,27 @@ def test_there_is_nothing_to_redraw_without_a_message_or_a_store() -> None:
 def test_setup_registers_the_button_and_adds_the_cog() -> None:
     bot = StubBot()
     cast("Any", bot).db = None
+    cast("Any", bot).scheduler = None
 
     run(events_setup(cast("Any", as_bot(bot))))
 
     assert bot.dynamic_items == [RsvpButton]
     (cog,) = bot.added_cogs
     assert isinstance(cog, Events)
+
+
+def test_setup_registers_the_job_handler_when_there_is_a_scheduler() -> None:
+    registered: list[tuple[str, Any]] = []
+    bot = StubBot()
+    cast("Any", bot).db = None
+    cast("Any", bot).scheduler = Named(
+        register=lambda kind, handler: registered.append((kind, handler))
+    )
+
+    run(events_setup(cast("Any", as_bot(bot))))
+
+    (cog,) = bot.added_cogs
+    assert registered == [("event", cast("Events", cog).deliver)]
 
 
 def test_the_commands_are_guarded() -> None:

@@ -220,7 +220,8 @@
     "events.mine_none": "Du hast auf kein kommendes Event geantwortet.",
     "events.cancel_missing": "Ich finde hier kein offenes Event dieser Art.",
     "events.cancel_denied": "Nur der Gastgeber oder jemand mit „Events verwalten“ kann dieses Event absagen.",
-    "events.cancelled": "**{title}** wurde abgesagt."
+    "events.cancelled": "**{title}** wurde abgesagt.",
+    "events.reminder": "**{title}** beginnt {when}.{card}"
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

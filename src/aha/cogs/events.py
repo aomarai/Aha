@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -32,9 +33,10 @@ from aha import embeds, logctx
 from aha.bot import AhaBot
 from aha.commands import hybrid_command
 from aha.durations import DurationError, parse_duration
-from aha.eventstore import Event, EventLimitError, EventStore, Rsvp, Summary
+from aha.eventstore import KIND, Event, EventLimitError, EventStore, Rsvp, Summary
 from aha.eventtime import WhenError, parse_when, resolve_zone
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
+from aha.jobstore import Job
 from aha.replies import edit_message, reply, respond
 from aha.textutil import clip, plain
 
@@ -44,6 +46,7 @@ __all__ = [
     "MAX_LEAD",
     "MAX_OPEN_GUILD",
     "MAX_OPEN_HOST",
+    "PURGE_AFTER",
     "CreateModal",
     "Events",
     "GoingModal",
@@ -68,6 +71,14 @@ GUEST_LIMIT = 9
 NOTE_LIMIT = 200
 DESCRIPTION_LIMIT = 1000
 TITLE_LIMIT = 100
+
+#: How long an event (started or cancelled) is kept before it and its answers are deleted.
+PURGE_AFTER = timedelta(days=7)
+
+#: A reminder is split into messages of at most this many characters of mentions, and at most this
+#: many messages are sent (the rest of a very large event is not pinged).
+_MENTION_ROOM = 1600
+_REMINDER_MESSAGES = 5
 
 #: How many events a list shows, and Discord's cap on autocomplete choices.
 LIST_LIMIT = 10
@@ -445,7 +456,7 @@ class Events(commands.Cog):
             card = await interaction.original_response()
         except discord.HTTPException:
             log.warning("Could not post the card of event %s; cancelling it", event_id)
-            await store.cancel(event_id)
+            await store.cancel(event_id, utcnow() + PURGE_AFTER)
             return
         await store.set_message(event_id, card.id)
 
@@ -575,7 +586,7 @@ class Events(commands.Cog):
         if not self._may_cancel(found, ctx.author):
             await reply(ctx, embed=embeds.error(t("events.cancel_denied", locale)), ephemeral=True)
             return
-        cancelled = await store.cancel(found.id)
+        cancelled = await store.cancel(found.id, utcnow() + PURGE_AFTER)
         if cancelled is None:  # someone else cancelled it a moment ago
             await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
             return
@@ -604,6 +615,113 @@ class Events(commands.Cog):
             choices.append(app_commands.Choice(name=clip(label, 100), value=str(event.id)))
         return choices[:_CHOICES]
 
+    # -- the scheduled steps ----------------------------------------------------------------------
+
+    async def deliver(self, job: Job) -> None:
+        """Run an event's job: remind, then start, then purge.
+
+        Each step is a compare-and-swap on the event's ``job_id`` (:meth:`EventStore.advance`), so a
+        job that is delivered twice, or that belongs to an event cancelled meanwhile, does nothing
+        the second time.
+        """
+        store = self._store
+        event_id = job.payload.get("event_id")
+        if store is None or not isinstance(event_id, int):
+            return
+        event = await store.get(event_id)
+        if event is None or event.job_id != job.id:
+            return  # deleted, cancelled, or this job was already superseded
+        stage = job.payload.get("stage")
+        if stage == "purge":
+            await store.drop(event.id, job.id)
+        elif event.status != "open":
+            return
+        elif stage == "remind":
+            await self._remind(store, event, job)
+        elif stage == "start":
+            await self._start(store, event, job)
+        else:
+            log.warning("Event job %s has an unknown stage %r", job.id, stage)
+
+    async def _remind(self, store: EventStore, event: Event, job: Job) -> None:
+        """Ping everyone who is going or might go, unless the event is about to start anyway."""
+        if utcnow() < event.starts_at:
+            summary = await store.summary(event.id)
+            people = [rsvp.user_id for rsvp in (*summary.going, *summary.maybe)]
+            if people:
+                await self._announce(event, people, job.id)
+        await store.advance(event.id, job.id, event.starts_at, {"stage": "start"})
+
+    async def _start(self, store: EventStore, event: Event, job: Job) -> None:
+        """Close the event to answers and take the buttons off its card."""
+        await self.refresh_card(replace(event, status="started"))
+        await store.advance(
+            event.id,
+            job.id,
+            event.starts_at + PURGE_AFTER,
+            {"stage": "purge"},
+            status="started",
+        )
+
+    async def _announce(self, event: Event, people: list[int], job_id: int) -> None:
+        """Post the reminder in the event's channel, pinging only the people who answered.
+
+        Discord drops a repeat of a message with the same nonce, so a redelivered job does not ping
+        twice. A channel the bot can no longer use is logged and skipped: the event goes on.
+        """
+        channel = await self._channel(event.channel_id)
+        if channel is None:
+            log.info("Event %s: no channel to remind in", event.id)
+            return
+        locale = event.locale
+        unix = _unix(event.starts_at)
+        card = (
+            f"\nhttps://discord.com/channels/{event.guild_id}/{event.channel_id}/{event.message_id}"
+            if event.message_id
+            else ""
+        )
+        header = t(
+            "events.reminder",
+            locale,
+            title=plain(clip(event.title, 80)),
+            when=f"<t:{unix}:R>",
+            card=card,
+        )
+        chunks: list[list[int]] = [[]]
+        used = 0
+        for user_id in people:
+            mention_length = len(f"<@{user_id}>") + 1
+            if chunks[-1] and used + mention_length > _MENTION_ROOM:
+                chunks.append([])
+                used = 0
+            chunks[-1].append(user_id)
+            used += mention_length
+        for number, chunk in enumerate(chunks[:_REMINDER_MESSAGES]):
+            mentions = " ".join(f"<@{user_id}>" for user_id in chunk)
+            try:
+                await channel.send(
+                    f"{header}\n{mentions}" if number == 0 else mentions,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False,
+                        roles=False,
+                        users=[discord.Object(id=user_id) for user_id in chunk],
+                    ),
+                    nonce=f"ev{job_id}.{number}",
+                )
+            except discord.Forbidden, discord.NotFound:
+                log.info("Event %s: the channel does not take the reminder", event.id)
+                return
+        if len(chunks) > _REMINDER_MESSAGES:
+            log.warning("Event %s: %s people were not pinged", event.id, len(people))
+
+    async def _channel(self, channel_id: int) -> discord.abc.Messageable | None:
+        """The channel (cached or fetched), or ``None`` when it is gone or cannot hold messages."""
+        try:
+            channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+        except discord.Forbidden, discord.NotFound:
+            return None
+        return channel if isinstance(channel, discord.abc.Messageable) else None
+
     # -- the card ---------------------------------------------------------------------------------
 
     async def refresh_card(self, event: Event, *, buttons: bool = False) -> None:
@@ -615,10 +733,8 @@ class Events(commands.Cog):
         if store is None or event.message_id is None:
             return
         try:
-            channel = self.bot.get_channel(event.channel_id) or await self.bot.fetch_channel(
-                event.channel_id
-            )
-            if not isinstance(channel, discord.abc.Messageable):
+            channel = await self._channel(event.channel_id)
+            if channel is None:
                 return
             message = await channel.fetch_message(event.message_id)
             summary = await store.summary(event.id)
@@ -632,6 +748,9 @@ class Events(commands.Cog):
 
 
 async def setup(bot: AhaBot) -> None:
-    """Add the cog and register the persistent buttons."""
+    """Add the cog, register the persistent buttons and, with a scheduler, the job handler."""
     bot.add_dynamic_items(RsvpButton)
-    await bot.add_cog(Events(bot))
+    cog = Events(bot)
+    await bot.add_cog(cog)
+    if bot.scheduler is not None:
+        bot.scheduler.register(KIND, cog.deliver)

@@ -1082,14 +1082,20 @@ async def test_nobody_can_answer_a_closed_or_missing_event(store: JobStore) -> N
     events = _events(store)
     event_id = await _event(events)
 
-    cancelled = await events.cancel(event_id)
+    cancelled = await events.cancel(event_id, _later(86400 * 7))
 
-    assert cancelled is not None and cancelled.status == "cancelled" and cancelled.job_id is None
+    assert (
+        cancelled is not None and cancelled.status == "cancelled" and cancelled.job_id is not None
+    )
     assert await events.set_rsvp(event_id, 10, "going") is False
     assert await events.set_rsvp(999, 10, "going") is False
-    assert await events.cancel(event_id) is None  # already cancelled
-    assert await _event_jobs(store, 1) == []  # its job is gone
+    assert await events.cancel(event_id, _later(100)) is None  # already cancelled
     assert await events.list_upcoming(1, 10) == []
+    # The reminder job is gone; a purge job stands in its place and deletes the event later.
+    (job,) = await _event_jobs(store, 1)
+    assert job.id == cancelled.job_id and job.payload == {"stage": "purge", "event_id": event_id}
+    assert await events.drop(event_id, job.id)
+    assert await events.get(event_id) is None
 
 
 async def test_a_started_event_takes_no_more_answers(store: JobStore) -> None:
@@ -1197,7 +1203,7 @@ async def test_an_open_event_whose_job_is_gone_can_still_be_cancelled_and_purged
         await conn.execute("DELETE FROM scheduled_jobs")
         await conn.execute("UPDATE events SET job_id = NULL")
 
-    cancelled = await events.cancel(lost)
+    cancelled = await events.cancel(lost, _later(100))
 
     assert cancelled is not None and cancelled.status == "cancelled"
     assert await events.purge_guild(2) == 1  # no job to delete, the event still goes
