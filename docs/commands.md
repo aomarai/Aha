@@ -23,6 +23,36 @@ Show the bot's version, uptime and status.
 
 *cooldown: 1 per 10 s per user.*
 
+### `/cancelevent`
+
+Cancel one of your events.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `event` | yes | The event to cancel. |
+
+Usage: `/cancelevent <event>`
+
+*cooldown: 1 per 5 s per user; servers only.*
+
+### `/event`
+
+Create an event people can sign up for.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `lead` | no | How long before the start to remind people, like 30m or 1d. |
+
+Usage: `/event [lead]`
+
+*cooldown: 1 per 30 s per user; servers only; needs: Manage Events.*
+
+### `/events`
+
+List this server's upcoming events.
+
+*cooldown: 1 per 5 s per user; servers only.*
+
 ### `/forgetme`
 
 Delete everything Aha stores about you.
@@ -34,6 +64,12 @@ Delete everything Aha stores about you.
 List available commands.
 
 *cooldown: 3 per 10 s per user.*
+
+### `/myevents`
+
+List the events you answered.
+
+*cooldown: 1 per 5 s per user; servers only.*
 
 ### `/ping`
 

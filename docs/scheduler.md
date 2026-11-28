@@ -36,6 +36,9 @@ bot.scheduler.register("reminder", deliver)
   hour). `attempts` is counted when a job is **claimed**, so a job that crashes the whole process
   still reaches `dead` after 5 attempts instead of looping. Dead jobs are kept 7 days (`last_error`
   says why), then deleted.
+- **Event jobs** (`aha.cogs.events`, kind `event`) carry only the guild id, so the per-user purge
+  leaves them to the event store: one live job per event (reminder, then start, then purge), each
+  step a compare-and-swap on the event's `job_id`.
 - **No handler yet?** A job whose `kind` this revision does not know is retried, not dropped: a
   rolling deploy may have a newer pod that does.
 - **Cancellation is not a failure.** On shutdown the lease simply expires.

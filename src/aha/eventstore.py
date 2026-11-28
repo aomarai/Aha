@@ -284,8 +284,12 @@ class EventStore:
             )
         return Summary(going=groups["going"], maybe=groups["maybe"], no=groups["no"])
 
-    async def cancel(self, event_id: int) -> Event | None:
-        """Cancel an open event and delete its job. ``None`` when it was not open."""
+    async def cancel(self, event_id: int, purge_at: datetime) -> Event | None:
+        """Cancel an open event: its job is replaced by one that deletes the event at ``purge_at``.
+
+        ``None`` when the event was not open. A cancelled event is kept for a while (the card still
+        names it) and then deleted like a finished one, so no row outlives its retention.
+        """
         async with self._db.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 f"SELECT {_COLUMNS} FROM events e WHERE e.id = $1 AND e.status = 'open' FOR UPDATE",
@@ -293,12 +297,15 @@ class EventStore:
             )
             if row is None:
                 return None
-            await conn.execute(
-                "UPDATE events SET status = 'cancelled', job_id = NULL WHERE id = $1", event_id
-            )
             if row["job_id"] is not None:
                 await conn.execute("DELETE FROM scheduled_jobs WHERE id = $1", row["job_id"])
-        return replace(_event(row), status="cancelled", job_id=None)
+            job_id = await _enqueue(conn, event_id, row["guild_id"], purge_at, {"stage": "purge"})
+            await conn.execute(
+                "UPDATE events SET status = 'cancelled', job_id = $2 WHERE id = $1",
+                event_id,
+                job_id,
+            )
+        return replace(_event(row), status="cancelled", job_id=job_id)
 
     async def advance(
         self,

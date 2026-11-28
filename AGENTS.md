@@ -228,6 +228,17 @@ every change must keep:
   typed show title goes to TVmaze, which is why `/watch` needs no per-server opt-in; keep it that way
   (never send ids), and the client is always faked in tests. `showstore.py` is pure SQL, excluded from
   mutation, covered by the real-PostgreSQL tests.
+- Event sign-ups (`cogs/events.py`, `aha.eventstore`, `aha.eventtime`): `/event` opens a create modal,
+  posts a card with Going / Maybe / Can't go buttons (`RsvpButton`, `aha:rsvp:<answer>:<event id>`,
+  all state in the database, the card is always redrawn from it); Going opens a second modal for
+  guests and a note. Modals are the one in-memory exception (docs/components.md rule 5): the create
+  modal carries only the lead time, the Going modal only the event id. Their `on_error` cannot be
+  overridden type-correctly, so every submit goes through `_guard`. An event owns one live
+  `scheduled_jobs` row (kind `event`, guild id only, so the per-user job purge leaves it alone and
+  `/forgetme` deletes the events a person hosts through `EventStore.purge_user`). `eventstore.py` is
+  pure SQL, excluded from mutation, covered by the real-PostgreSQL tests. The commands are flat
+  (`/event`, `/events`, `/myevents`, `/cancelevent`) because help, the docs generator and the
+  translator have no command-group support yet.
 - Scheduled work: due jobs live in `scheduled_jobs` and any pod runs them (`aha.scheduler`,
   `aha.jobstore`, see `docs/scheduler.md`). Handlers are at-least-once: make them idempotent, never
   rely on in-memory timers for anything that must fire. `jobstore.py` is pure SQL, excluded from

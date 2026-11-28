@@ -6,6 +6,28 @@ for how a release is cut.
 
 ## [Unreleased]
 
+Event sign-ups. Migration 0007 applies on upgrade (`aha migrate` runs first); no new setting.
+
+### Added
+- Event sign-ups: `/event` (Manage Events) opens a form for the title, date and time (`2026-12-05
+  19:30` in the timezone you give, or `3d`), timezone and description, then posts an event card with
+  Going, Maybe and Can't go buttons. Going asks for guests (0 to 9) and a note. Every answer redraws
+  the card from the database, so the buttons keep working across restarts and pods. `/events` lists
+  the server's upcoming events, `/myevents` your answers, and `/cancelevent` (the host, or anyone
+  with Manage Events) cancels one. Limits: 25 open events per server and 10 per host, a start within
+  a year.
+- A reminder is posted in the channel before the start (an hour, or `/event lead:`), pinging only the
+  people who answered Going or Maybe. At the start the card loses its buttons, and a week later the
+  event and its answers are deleted (a cancelled event too).
+- `/forgetme` deletes your answers and the events you host, and the departed-server purge deletes a
+  server's events (new tables `events` and `event_rsvps`, migration 0007; declared in the data
+  inventory and `docs/privacy.md`).
+- The commands are in English and German.
+
+### Fixed
+- The incremental mutation run in CI kept stale cached copies of changed non-Python files (the
+  message catalogue), and so tested against old text.
+
 ## [0.2.1] - 2026-11-28
 
 A voice fix. No migration and no new setting.
