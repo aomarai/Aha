@@ -12,6 +12,10 @@ mutants of functions whose code changed (and their callers, ``track_dependencies
   (survived, no tests, suspicious, ...) is reset. There are few: the campaign scores about 100%.
 * **Shared test code** (``conftest.py``, ``helpers.py``, ``__init__.py``) can change any test, so a
   change there deletes the cache and the run is a full one.
+* **Edited data files.** mutmut only copies a file under ``src/`` that is not in ``mutants/`` yet:
+  Python files are re-copied through mutation, but a changed message catalogue (``locales/*.json``)
+  or migration (``*.sql``) would keep its old copy, and the tests would run against the old text.
+  The copy of every changed non-Python file under ``src/`` is deleted so mutmut copies it again.
 * **Stale copies.** mutmut copies ``tests/`` and the ``also_copy`` directories over the old ones but
   never deletes, so a removed test file would still run. Those copies are deleted (mutmut copies
   them again), and so are copied source files that no longer exist.
@@ -93,6 +97,19 @@ def reset_verdicts(meta_path: Path, functions: set[str]) -> int:
     return reset
 
 
+def refresh_data_files(root: Path, paths: Iterable[str]) -> int:
+    """Delete the cached copy of each changed non-Python file under ``src/``; returns how many."""
+    removed = 0
+    for relative in sorted(paths):
+        if not relative.startswith("src/") or relative.endswith(".py"):
+            continue
+        copy = root / MUTANTS / relative
+        if copy.is_file():
+            copy.unlink()
+            removed += 1
+    return removed
+
+
 def prune_copies(root: Path) -> int:
     """Delete the refreshed copies, and copied sources that no longer exist; returns how many."""
     for tree in COPIED_TREES:
@@ -132,9 +149,11 @@ def prepare(root: Path, git: Git = run_git) -> str:
         reset_verdicts(meta, functions) for meta in sorted((root / MUTANTS).rglob("*.meta"))
     )
     removed = prune_copies(root)
+    refreshed = refresh_data_files(root, paths)
     return (
         f"cached campaign from {base[:7]}: {len(tests)} changed test file(s) cover "
-        f"{len(functions)} function(s); {reset} verdict(s) reset, {removed} stale file(s) removed"
+        f"{len(functions)} function(s); {reset} verdict(s) reset, {removed} stale file(s) removed, "
+        f"{refreshed} data file(s) refreshed"
     )
 
 
