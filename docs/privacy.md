@@ -59,6 +59,22 @@ without doing so. The rules behind this are in [data-rules.md](data-rules.md).
   [runbook](runbooks/security-incident.md): contain it, find what was exposed, and tell Discord and the
   people affected as the law and Discord's terms require.
 
+## Permissions Aha can ask for
+
+The plain invite asks for the four it needs to talk (View Channel, Send Messages, Embed Links, Read
+Message History). The moderation invite adds the following, each used only when a moderator runs the
+matching command, and never in the background:
+
+- **Kick, Ban and Moderate Members**: to kick, ban or time out someone a moderator names.
+- **View Audit Log**: to read the reason and the moderator of an action taken in Discord's own
+  interface, so it can be recorded as a case (when that feature is switched on).
+- **Manage Messages, Nicknames, Roles and Channels**: for the clean-up, nickname, role and channel
+  commands, on the person or channel a moderator names.
+- **Manage Server**: only for AutoMod rules, bulk ban and lockdown.
+
+Aha checks that the moderator holds the same permission (and a higher role than the member they
+act on) before it uses any of them; `/modsetup` shows what is missing.
+
 ## Who else sees data
 
 - **Discord** processes everything you do in Discord, under its own policy.

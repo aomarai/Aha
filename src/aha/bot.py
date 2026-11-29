@@ -68,6 +68,7 @@ COG_MODULES: tuple[str, ...] = (
     "aha.cogs.playback",
     "aha.cogs.config",
     "aha.cogs.serverdata",
+    "aha.cogs.modsetup",
     "aha.cogs.forget",
     "aha.cogs.mydata",
     "aha.cogs.retention",

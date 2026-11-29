@@ -69,10 +69,11 @@ addopts = "-ra --cov=aha --cov-report=term-missing --cov-fail-under=95"
 # `also_copy` must include scripts/ so the copy of the repo that mutmut runs the
 # tests in contains the gate module that tests/test_mutation_score.py imports
 # (mutmut copies tests/, pyproject.toml and the lockfiles by default). docs/ is copied for the tests
-# that compare the API documents (docs/openapi.yaml, docs/commands.md) with the running code.
+# that compare the API documents (docs/openapi.yaml, docs/commands.md) with the running code, and
+# README.md for the test that pins the moderation invite's permission value to the code.
 [tool.mutmut]
 source_paths = ["src/aha"]
-also_copy = ["scripts/", "pyproject.toml", "docs/"]
+also_copy = ["scripts/", "pyproject.toml", "docs/", "README.md"]
 # Pure SQL, verified against a real PostgreSQL by tests/test_postgres_integration.py; mutating SQL
 # strings tells us nothing without a database in the mutation job.
 do_not_mutate = [

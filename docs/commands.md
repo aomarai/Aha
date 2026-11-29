@@ -341,6 +341,12 @@ Usage: `/configure <setting> <value>`
 
 *cooldown: 1 per 5 s per server; servers only; needs: Manage Guild.*
 
+### `/modsetup`
+
+Check what Aha needs to moderate this server.
+
+*cooldown: 1 per 10 s per server; servers only; needs: Manage Guild.*
+
 ### `/serverdata`
 
 Export or delete the data Aha stores for this server.

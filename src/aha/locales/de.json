@@ -251,7 +251,32 @@
     "serverdata.table.voice_queue": "Titel in der Warteschlange",
     "serverdata.table.show_subscriptions": "Serien-Abos",
     "serverdata.table.scheduled_jobs": "geplante Aufgaben",
-    "about.report": "Problem melden: <{url}>"
+    "about.report": "Problem melden: <{url}>",
+    "mod.feature.core": "Kernmoderation",
+    "mod.feature.purge": "Nachrichten aufräumen",
+    "mod.feature.nick": "Spitznamen",
+    "mod.feature.roles": "Rollen",
+    "mod.feature.lock": "Kanalsperre und Langsammodus",
+    "mod.feature.automod": "AutoMod, Massenbann und Lockdown",
+    "mod.setup.title": "Moderations-Einrichtung",
+    "mod.setup.intro": "Das sind die Berechtigungen, die Aha auf diesem Server hat. Nichts davon ist Pflicht: Jede Funktion geht, sobald ihre Berechtigungen da sind.",
+    "mod.setup.complete": "Aha hat jede Berechtigung, die es nutzen kann.",
+    "mod.setup.grant": "[Fehlende Berechtigungen erteilen]({url}). Discord lässt einen Administrator das bestätigen; ohne das ändert sich nichts.",
+    "mod.setup.hierarchy": "Rollenreihenfolge",
+    "mod.setup.hierarchy_ok": "Ahas Rolle steht über jeder Rolle mit Mitgliedern, es kann also bei jedem unterhalb der Moderation handeln.",
+    "mod.setup.hierarchy_above": "Ahas höchste Rolle ist {role}. Bei Mitgliedern mit diesen Rollen kann es nicht handeln, weil Discord einem Bot nur Mitglieder unterhalb seiner eigenen Rolle erlaubt. Verschiebe Ahas Rolle in den Servereinstellungen → Rollen über sie:\n{roles}",
+    "mod.setup.hierarchy_unknown": "Discord hat nicht verraten, welche Rollen Mitglieder haben, die Rollenreihenfolge wurde daher nicht geprüft.",
+    "mod.setup.more": "…und {count} weitere",
+    "mod.setup.denied": "Dafür brauchst du die Berechtigung „Server verwalten“.",
+    "mod.setup.unavailable": "Das geht nur auf einem Server.",
+    "mod.refused.permission": "Dafür brauchst du die Berechtigung {permission}.",
+    "mod.refused.self": "Das kannst du bei dir selbst nicht tun.",
+    "mod.refused.owner": "Das kannst du beim Besitzer des Servers nicht tun.",
+    "mod.refused.bot": "Das tue ich mir selbst nicht an.",
+    "mod.refused.administrator": "Nur der Besitzer oder ein Administrator kann bei einem Administrator handeln.",
+    "mod.refused.hierarchy": "Das kannst du bei niemandem tun, dessen höchste Rolle gleich oder höher als deine ist.",
+    "mod.refused.bot_hierarchy": "Das kann ich bei niemandem tun, dessen höchste Rolle gleich oder höher als meine ist. Verschiebe meine Rolle in den Servereinstellungen → Rollen über seine (`/modsetup` zeigt, welche Rollen im Weg sind).",
+    "mod.refused.bot_permission": "Mir fehlt die Berechtigung {permission}. `/modsetup` hat einen Link, der sie hinzufügt."
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",
@@ -297,6 +322,7 @@
     "Cancel one of your events.": "Sagt eines deiner Events ab.",
     "The event to cancel.": "Das Event, das abgesagt wird.",
     "Get a copy of everything Aha stores about you.": "Gibt dir eine Kopie von allem, was Aha über dich speichert.",
-    "Export or delete the data Aha stores for this server.": "Exportiert oder löscht die Daten, die Aha für diesen Server speichert."
+    "Export or delete the data Aha stores for this server.": "Exportiert oder löscht die Daten, die Aha für diesen Server speichert.",
+    "Check what Aha needs to moderate this server.": "Prüft, was Aha braucht, um diesen Server zu moderieren."
   }
 }

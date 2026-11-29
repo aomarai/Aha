@@ -28,3 +28,11 @@ Reporting: to report a bug or misuse of Aha (including a server using it to hara
 on a best-effort basis, at least weekly; for security problems use the private link there.
 
 Contact: <https://github.com/aomarai/Aha/issues>.
+
+## Permissions
+
+The moderation invite asks for extra Discord permissions (Kick, Ban and Moderate Members, View Audit
+Log, Manage Messages, Nicknames, Roles and Channels, and Manage Server for AutoMod and lockdown).
+Aha uses them only when a person who holds the same permission, and a role above the member they
+act on, runs the matching command. You are responsible for who in your server holds those
+permissions. Details: [privacy policy](privacy.md#permissions-aha-can-ask-for).
