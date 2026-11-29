@@ -60,6 +60,35 @@ class JobStore:
             )
         return int(job_id)
 
+    async def enqueue_singleton(
+        self, kind: str, run_at: datetime, *, excluding: int | None = None
+    ) -> int | None:
+        """Add a job of ``kind`` unless another live one exists; its id, or ``None`` if skipped.
+
+        For jobs that repeat on their own (a daily sweep): any pod may call it at startup and a
+        handler may call it for its successor, and exactly one row results. A transaction-level
+        advisory lock keyed on the kind serialises the check and the insert. ``excluding`` is the
+        calling job's own id, which is still in the table while its handler runs. Such a job
+        carries neither a user nor a guild, so it can never hold personal data.
+        """
+        async with self._db.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"singleton:{kind}")
+            exists = await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM scheduled_jobs WHERE kind = $1 AND NOT dead "
+                "AND ($2::bigint IS NULL OR id <> $2))",
+                kind,
+                excluding,
+            )
+            if exists:
+                return None
+            job_id = await conn.fetchval(
+                "INSERT INTO scheduled_jobs (kind, run_at, payload) VALUES ($1, $2, '{}'::jsonb) "
+                "RETURNING id",
+                kind,
+                run_at,
+            )
+        return int(job_id)
+
     async def count(self, kind: str, user_id: int) -> int:
         """How many live (not dead) jobs of ``kind`` a user has."""
         async with self._db.acquire() as conn:

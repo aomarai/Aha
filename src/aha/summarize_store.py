@@ -59,3 +59,20 @@ class UsageStore:
                 "DELETE FROM summarize_usage WHERE user_id = $1", user_id
             )
         return int(result.rsplit(" ", 1)[-1])
+
+    async def sweep(self, limit: int) -> int:
+        """Delete up to ``limit`` counters older than :data:`KEEP_DAYS`; return how many.
+
+        :meth:`consume` only cleans up after a user who comes back, so without this a person who
+        used ``/summarize`` once would keep a row for ever (Terms 5b: delete when no longer
+        necessary). Bounded so one pass never holds long locks.
+        """
+        async with self._db.acquire() as conn:
+            result: str = await conn.execute(
+                "DELETE FROM summarize_usage WHERE ctid IN ("
+                "SELECT ctid FROM summarize_usage "
+                "WHERE day < (now() AT TIME ZONE 'utc')::date - $1::integer LIMIT $2)",
+                KEEP_DAYS,
+                limit,
+            )
+        return int(result.rsplit(" ", 1)[-1])

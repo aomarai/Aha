@@ -6,6 +6,16 @@ for how a release is cut.
 
 ## [Unreleased]
 
+### Added
+- A daily retention sweep (new `retention_sweep` job, migration 0008) deletes rows that outlived
+  their retention, in bounded batches, and counts them in `aha_retention_deleted_total{table}`.
+- `docs/data-rules.md`: the data rules every change follows (Discord's Developer Terms and Policy).
+  The data inventory now records each table's purpose and a retention policy, and tests enforce them.
+
+### Fixed
+- `/summarize` usage counters are now deleted after 7 days even for people who never use it again
+  (before, only a returning user's old counters were dropped).
+
 ## [0.3.0] - 2026-11-28
 
 Event sign-ups. Migration 0007 applies on upgrade (`aha migrate` runs first); no new setting.

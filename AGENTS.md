@@ -196,6 +196,11 @@ every change must keep:
   key**. Keep every control (quota with refund, input cap, bounded output, 20 s timeout after
   `defer`, text as data, no mentions) when touching it; the API client is always faked in tests, never
   called over the network. `summarize_store.py` is pure SQL and excluded from mutation.
+- Data rules (`docs/data-rules.md`, #223): every table has a purpose (the "Why" of its `docs/privacy.md`
+  row), a retention policy and a deletion path, all in `aha.datainventory` and enforced by
+  `tests/test_datainventory.py`. Time-limited rows are deleted by the daily `retention_sweep`
+  (`aha.retention`, `aha.cogs.retention.sweepers`); per server, never across servers; no automatic
+  action without an admin opt-in; no privileged intent without a decision record.
 - Deleting a person's data: `/forgetme` (`cogs/forget.py`, `aha.privacy`) purges every table with a
   user column. A new table must be added to `aha.privacy.USER_TABLES` / `GUILD_TABLES` and get a purge
   method, or `tests/test_datainventory.py` fails. Its confirm button is a persistent `DynamicItem`

@@ -112,6 +112,13 @@ class Metrics:
             ["kind"],
             registry=self.registry,
         )
+        self.retention_deleted = Counter(
+            "aha_retention_deleted_total",
+            "Rows the daily retention sweep deleted because they outlived their retention, "
+            "by table.",
+            ["table"],
+            registry=self.registry,
+        )
         self.summaries = Counter(
             "aha_summarize_requests_total",
             "Summarize requests by outcome (ok, disabled, quota, failed, empty).",

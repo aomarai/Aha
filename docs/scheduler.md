@@ -49,5 +49,9 @@ bot.scheduler.register("reminder", deliver)
 `AhaSchedulerLag` alert (over 120 s for 5 minutes). The scheduler runs as a critical, restartable
 task, so a crashed poller makes `/readyz` report degraded until it has run stably again.
 
+Global jobs: a job normally names a user or a server so it can be deleted with them. The one
+exception is `retention_sweep` (`aha.retention`), a daily singleton that holds no personal data
+(`JobStore.enqueue_singleton`; the database's owner check lists its kind, migration 0008).
+
 Privacy: `JobStore.purge_user` and `purge_guild` delete a person's or a server's jobs; the
 `scheduled_jobs` entry in `aha.datainventory` documents retention.

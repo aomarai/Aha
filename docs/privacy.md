@@ -16,7 +16,7 @@ your own copy, **you** are the operator of that copy, and this describes what th
 | **Messages** | not used | Aha subscribes to no message events and does not request the Message Content privileged intent. Commands are slash commands and menus only. |
 | **The link** you give `/url` | to show a preview | The page title and description are cached **in memory for 5 minutes** to avoid re-fetching, then discarded. |
 | Server settings (`/configure`) | to apply a server's choices (log channel, disabled commands) | The server id, the settings and the **id of the admin who last changed them**, until an admin resets them or Aha has been out of the server for **30 days**, then deleted. |
-| Summaries (`/summarize`, "Summarize" menu) | to summarize text you ask about | **Off in every server until a server admin turns it on** (`/configure summaries on`), and unavailable unless the operator configured an API key. When used, **the text you ask to summarize is sent to Anthropic's Claude API** and the summary is shown only to you; Aha does not store the text or the summary. It keeps a **daily counter per user** (no text) for 7 days to enforce a limit. Anthropic's own terms and retention apply to what it receives. |
+| Summaries (`/summarize`, "Summarize" menu) | to summarize text you ask about | **Off in every server until a server admin turns it on** (`/configure summaries on`), and unavailable unless the operator configured an API key. When used, **the text you ask to summarize is sent to Anthropic's Claude API** and the summary is shown only to you; Aha does not store the text or the summary. It keeps a **daily counter per user** (no text) for 7 days to enforce a limit; a daily clean-up deletes older counters even for people who never use it again. Anthropic's own terms and retention apply to what it receives. |
 | Reminders (`/remind`) | to deliver your reminder later | Your user id, server id, channel id and the reminder text are stored **until it is delivered or you cancel it** (`/unremind`); failed deliveries are kept at most 7 days. |
 | Show reminders (`/watch`) | to remind you when a show's next episode comes out | Your user id, the show's TVmaze id and name, where to remind you (a direct message, or the channel and server id), how long before, your language, **until you stop following the show (`/unwatch`) or it ends**; plus one scheduled job for the next episode. Only the show title you typed is sent to TVmaze (never your id). |
 | Events (`/event`) | to let people sign up for an event and remind those who did | For an event: the server and channel id, the host's user id, the title, description, start time, your language and one scheduled job. For each answer: the user id, going, maybe or can't, the guests and the note you typed (a note is shown to everyone who can see the event). **Kept until a week after the event starts, or until the host cancels it and the week passes**; `/forgetme` deletes your answers and the events you host at once, and a departed server's events are deleted after 30 days. |
@@ -38,8 +38,9 @@ Nothing below is collected until that feature ships and this section is updated.
 | `/config` | a server's settings (language, disabled commands, a log channel) | the bot is removed from the server **plus 30 days** (so a short kick and re-add does not lose them), then deleted |
 | `/summarize` (optional, off by default) | the text you submit is sent to the Claude API (Anthropic) to produce the summary; a per-user daily usage **count** is kept | the text is not stored by Aha; counts for 30 days |
 
-Every table in the database must declare how to delete a user's or a server's rows
-(`src/aha/datainventory.py`); a test fails if a migration adds a table without doing so.
+Every table in the database must declare how to delete a user's or a server's rows, why it exists
+and how long its rows are kept (`src/aha/datainventory.py`); a test fails if a migration adds a table
+without doing so. The rules behind this are in [data-rules.md](data-rules.md).
 
 ## Who else sees data
 

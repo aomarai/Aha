@@ -7,15 +7,34 @@ and
 when an entry here has no table), so the rule cannot be forgotten.
 
 To add a table: write the migration, then add an entry below naming the column that holds the
-Discord user id and/or guild id (``None`` if the table is not per user or per guild), and say in
-words how long rows are kept. Then implement the purge for it where the feature lives.
+Discord user id and/or guild id (``None`` if the table is not per user or per guild), say why the
+rows exist (``purpose``, copied from the "Why" column of its row in ``docs/privacy.md``), say in
+words how long rows are kept (``retention``) and in a closed vocabulary (``policy``, below). Then
+implement the purge for it where the feature lives. The rules behind all this are in
+``docs/data-rules.md``.
+
+``policy`` is what a test can check:
+
+* ``rolling:<N>d``: a row is deleted ``N`` days after it was written or last used. ``swept_by``
+  must name the mechanism that deletes it: ``"retention_sweep"`` (a store listed in
+  :func:`aha.cogs.retention.sweepers`) or ``"scheduler"`` (the job scheduler's own clean-up).
+* ``until-<what>``: a row lives until an event, such as ``until-run``, ``until-unfollowed`` or
+  ``until-event+7d`` (the event plus a number of days). Some purge path ends it: the feature's own
+  chain, ``/forgetme``, or the departed-guild purge.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
-__all__ = ["EXEMPT_TABLES", "INVENTORY", "TableData"]
+__all__ = ["EXEMPT_TABLES", "INVENTORY", "POLICY", "SWEEP_MECHANISMS", "TableData"]
+
+#: The closed vocabulary of :attr:`TableData.policy`.
+POLICY = re.compile(r"rolling:[1-9]\d*d|until-[a-z]+(?:-[a-z]+)*(?:\+[1-9]\d*d)?")
+
+#: The values :attr:`TableData.swept_by` may take.
+SWEEP_MECHANISMS = frozenset({"retention_sweep", "scheduler"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +47,18 @@ class TableData:
     guild_column: str | None
     #: Plain-language retention, mirrored in docs/privacy.md.
     retention: str
+    #: Why the rows exist: the "Why" text of the table's row in docs/privacy.md (a test checks it).
+    purpose: str
+    #: Retention in the closed vocabulary of :data:`POLICY`.
+    policy: str
+    #: For a ``rolling:*`` policy, what deletes expired rows (one of :data:`SWEEP_MECHANISMS`).
+    swept_by: str | None = None
 
 
 #: Tables that hold no personal data: the migration runner's own bookkeeping.
 EXEMPT_TABLES = frozenset({"schema_migrations"})
 
-#: Every other table. Empty until the first stateful feature (#96-#98) adds one.
+#: Every other table.
 INVENTORY: dict[str, TableData] = {
     "guild_settings": TableData(
         user_column="updated_by",
@@ -42,6 +67,8 @@ INVENTORY: dict[str, TableData] = {
             "until a server admin resets it or the bot has been out of the server for 30 days, "
             "then the row is deleted; updated_by is only the id of the last admin who changed it"
         ),
+        purpose="to apply a server's choices (log channel, disabled commands)",
+        policy="until-guild-departure+30d",
     ),
     "summarize_usage": TableData(
         user_column="user_id",
@@ -50,6 +77,9 @@ INVENTORY: dict[str, TableData] = {
             "a daily counter per user (never the text), kept 7 days and then deleted; deleted at "
             "once by /forgetme"
         ),
+        purpose="to summarize text you ask about",
+        policy="rolling:7d",
+        swept_by="retention_sweep",
     ),
     "show_subscriptions": TableData(
         user_column="user_id",
@@ -60,6 +90,8 @@ INVENTORY: dict[str, TableData] = {
             "server for 30 days; only the show id and name, where to remind you and the lead "
             "time are kept"
         ),
+        purpose="to remind you when a show's next episode comes out",
+        policy="until-unfollowed",
     ),
     "events": TableData(
         user_column="host_id",
@@ -71,6 +103,8 @@ INVENTORY: dict[str, TableData] = {
             "of that server for 30 days; only the title, description, time, channel and who "
             "hosts it are kept"
         ),
+        purpose="to let people sign up for an event and remind those who did",
+        policy="until-event+7d",
     ),
     "event_rsvps": TableData(
         user_column="user_id",
@@ -81,6 +115,8 @@ INVENTORY: dict[str, TableData] = {
             "when a server's data is deleted; only your answer, your guest count and your note "
             "are kept"
         ),
+        purpose="to let people sign up for an event and remind those who did",
+        policy="until-event+7d",
     ),
     "voice_queue": TableData(
         user_column="requester_id",
@@ -91,6 +127,8 @@ INVENTORY: dict[str, TableData] = {
             "bot has been out of that server for 30 days; only the video id, title, length and "
             "who asked are kept"
         ),
+        purpose="to play the YouTube video you link, and keep the queue across restarts",
+        policy="until-played",
     ),
     "scheduled_jobs": TableData(
         user_column="user_id",
@@ -99,5 +137,7 @@ INVENTORY: dict[str, TableData] = {
             "until the job runs, then the row is deleted; a job that keeps failing is kept "
             "dead for 7 days for debugging, then deleted"
         ),
+        purpose="to deliver your reminder later",
+        policy="until-run",
     ),
 }

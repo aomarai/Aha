@@ -168,6 +168,7 @@ def test_the_exposition_text_parses_and_documents_every_metric() -> None:
         "aha_summarize_requests",
         "aha_summarize_tokens",
         "aha_rest_rate_limited",
+        "aha_retention_deleted",
         "aha_voice_players",
         "aha_lavalink_up",
         "aha_voice_tracks",
@@ -197,6 +198,10 @@ def test_the_exposition_text_parses_and_documents_every_metric() -> None:
         "aha_session_start_total": "Gateway sessions Discord allows this token to start per day.",
         "aha_rest_rate_limited": (
             "REST requests Discord answered with 429, by kind (global or route)."
+        ),
+        "aha_retention_deleted": (
+            "Rows the daily retention sweep deleted because they outlived their retention, "
+            "by table."
         ),
         "aha_summarize_requests": (
             "Summarize requests by outcome (ok, disabled, quota, failed, empty)."
