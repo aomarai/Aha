@@ -94,10 +94,17 @@ class MyData(commands.Cog):
             for number, document in enumerate(documents, start=1)
         ]
         text = t("mydata.summary", locale, rows=export.rows, servers=export.servers)
-        for start in range(0, len(files), FILES_PER_MESSAGE):
-            batch = files[start : start + FILES_PER_MESSAGE]
-            embed = embeds.success(text) if start == 0 else None
-            await reply(ctx, embed=embed, files=batch, ephemeral=True)
+        try:
+            for start in range(0, len(files), FILES_PER_MESSAGE):
+                batch = files[start : start + FILES_PER_MESSAGE]
+                embed = embeds.success(text) if start == 0 else None
+                await reply(ctx, embed=embed, files=batch, ephemeral=True)
+        except discord.HTTPException:
+            # Discord refused the upload (too large, a network error): the person got nothing
+            # useful, so do not make them wait an hour.
+            log.exception("Could not send a data export")
+            await limits.release(ctx.author.id)
+            await reply(ctx, embed=embeds.error(t("mydata.send_failed", locale)), ephemeral=True)
 
 
 async def setup(bot: AhaBot) -> None:

@@ -177,3 +177,33 @@ def test_the_module_lists_what_it_exports() -> None:
         "collect",
         "render",
     }
+
+
+def test_every_part_fits_the_limit_when_measured_as_the_real_utf8_document() -> None:
+    """Rows nest four levels deep and non-ASCII text is several bytes per character: the limit
+    must hold for the bytes that are sent, however many small rows there are."""
+    rows = [
+        {"guild_id": 1 + n % 3, "id": n, "title": "Größe ✓ " * 3, "note": "x" * 40}
+        for n in range(3000)
+    ]
+    limit = 100_000
+
+    documents = render(Export({"voice_queue": rows}), 7, NOW, limit)
+
+    assert len(documents) > 3
+    assert all(len(document) <= limit for document in documents)  # bytes, not characters
+    parsed = [json.loads(document) for document in documents]
+    assert [d["part"] for d in parsed] == list(range(1, len(documents) + 1))
+    ids = [r["id"] for d in parsed for rs in d["tables"]["voice_queue"].values() for r in rs]
+    assert sorted(ids) == list(range(3000))
+
+
+def test_the_parts_keep_the_order_of_the_rows() -> None:
+    rows = [{"id": n, "text": "y" * 100} for n in range(200)]
+
+    documents = render(Export({"t": rows}), 7, NOW, 5000)
+
+    ids = [
+        r["id"] for document in documents for r in json.loads(document)["tables"]["t"][NO_SERVER]
+    ]
+    assert ids == list(range(200))

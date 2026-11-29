@@ -14,7 +14,7 @@ from aha.cogs import mydata as mydata_module
 from aha.cogs.mydata import DM_FILE_LIMIT, FILES_PER_MESSAGE, INTERVAL, MyData
 from aha.cogs.mydata import setup as mydata_setup
 from aha.dataexport import Export
-from tests.helpers import Named, StubContext, as_context
+from tests.helpers import Named, StubContext, as_context, http_error
 
 NOW = 1_900_000_000.0
 
@@ -217,3 +217,29 @@ def test_mydata_speaks_german_to_a_german_client(monkeypatch: pytest.MonkeyPatch
 
     ((_, kwargs),) = ctx.replies
     assert kwargs["embed"].description.startswith("Du hast deine Daten gerade erst exportiert.")
+
+
+class _RefusesFiles(StubContext):
+    """Discord rejects any message that carries files."""
+
+    async def reply(self, content: str | None = None, **kwargs: Any) -> None:
+        if "files" in kwargs:
+            raise http_error()
+        await super().reply(content, **kwargs)
+
+
+def test_a_failed_upload_gives_the_slot_back_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    state = Setup(monkeypatch)
+    cog = MyData(cast("Any", FakeBot(Named())))
+    ctx = _RefusesFiles()
+    ctx.guild = None  # a direct message
+
+    with caplog.at_level(logging.ERROR, logger="aha.cogs.mydata"):
+        run(cog, ctx)
+
+    assert state.limits.released == [33]
+    ((_, kwargs),) = ctx.replies
+    assert "refused the upload" in kwargs["embed"].description
+    assert [r.getMessage() for r in caplog.records] == ["Could not send a data export"]

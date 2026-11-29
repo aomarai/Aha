@@ -226,7 +226,8 @@
     "mydata.unavailable": "Aha keeps no personal data in a database in this deployment, so there is nothing to export. Operational logs are covered by the privacy policy.",
     "mydata.limited": "You already exported your data recently. You can do it again {when}.",
     "mydata.failed": "Something went wrong while collecting your data, and nothing was sent. Please try again in a moment.",
-    "mydata.summary": "Here is your data: {rows} row(s) across {servers} server(s). The file lists it by table, then by server (`none` for anything that belongs to no server). It is only visible to you. `/forgetme` deletes it."
+    "mydata.summary": "Here is your data: {rows} row(s) across {servers} server(s). The file lists it by table, then by server (`none` for anything that belongs to no server). It is only visible to you. `/forgetme` deletes it.",
+    "mydata.send_failed": "Aha could not send your data (Discord refused the upload). Any file that did arrive is incomplete. Please try again in a moment."
   },
   "commands": {}
 }

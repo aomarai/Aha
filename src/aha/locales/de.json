@@ -226,7 +226,8 @@
     "mydata.unavailable": "Aha speichert in dieser Installation keine personenbezogenen Daten in einer Datenbank, es gibt also nichts zu exportieren. Betriebsprotokolle sind in der Datenschutzerklärung beschrieben.",
     "mydata.limited": "Du hast deine Daten gerade erst exportiert. Du kannst es {when} wieder tun.",
     "mydata.failed": "Beim Sammeln deiner Daten ist etwas schiefgelaufen, und es wurde nichts gesendet. Bitte versuche es gleich noch einmal.",
-    "mydata.summary": "Hier sind deine Daten: {rows} Zeile(n) auf {servers} Server(n). Die Datei listet sie nach Tabelle und dann nach Server auf (`none` für alles ohne Server). Nur du kannst sie sehen. `/forgetme` löscht sie."
+    "mydata.summary": "Hier sind deine Daten: {rows} Zeile(n) auf {servers} Server(n). Die Datei listet sie nach Tabelle und dann nach Server auf (`none` für alles ohne Server). Nur du kannst sie sehen. `/forgetme` löscht sie.",
+    "mydata.send_failed": "Aha konnte deine Daten nicht senden (Discord hat den Upload abgelehnt). Eine Datei, die doch angekommen ist, ist unvollständig. Bitte versuche es gleich noch einmal."
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

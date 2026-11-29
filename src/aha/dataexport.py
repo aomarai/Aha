@@ -13,7 +13,7 @@ and split into several documents when it would not fit in one Discord attachment
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Protocol
@@ -41,8 +41,9 @@ SCHEMA_VERSION = 1
 #: Key for rows that belong to no server.
 NO_SERVER = "none"
 
-#: Room kept for the document's own header and the closing braces of each part.
-_HEADROOM = 2048
+#: Part numbers are measured at this width, so a document never grows past the limit when its real
+#: ``part`` and ``parts`` are written.
+_WIDEST_PART = 99_999
 
 #: Whole numbers above this lose precision in JavaScript, so they are written as strings (a Discord
 #: id is 18 or 19 digits).
@@ -113,40 +114,63 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _rows(export: Export) -> Iterator[tuple[str, str, dict[str, Any], int]]:
-    """Every row with its table, its server key and its encoded size."""
+#: One row with the table it belongs to and the server it is filed under.
+_Item = tuple[str, str, dict[str, Any]]
+
+
+def _items(export: Export) -> list[_Item]:
+    """Every row, JSON-safe, with its table and its server key."""
+    items: list[_Item] = []
     for table, rows in export.tables.items():
         for row in rows:
             plain = _plain(row)
             server = str(plain["guild_id"]) if plain.get("guild_id") else NO_SERVER
-            yield table, server, plain, len(json.dumps(plain, indent=2, ensure_ascii=False)) + 16
+            items.append((table, server, plain))
+    return items
+
+
+def _document(
+    items: Sequence[_Item], user_id: int, generated_at: datetime, part: tuple[int, int] | None
+) -> bytes:
+    """One document holding ``items`` (grouped by table, then server), as UTF-8 JSON."""
+    tables: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for table, server, row in items:
+        tables.setdefault(table, {}).setdefault(server, []).append(row)
+    document: dict[str, Any] = {
+        "schema": SCHEMA_VERSION,
+        "generated_at": generated_at.isoformat(),
+        "user_id": str(user_id),
+    }
+    if part is not None:
+        document["part"], document["parts"] = part
+    document["tables"] = tables
+    return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
+
+
+def _pack(
+    items: Sequence[_Item], user_id: int, generated_at: datetime, limit: int
+) -> list[Sequence[_Item]]:
+    """Split ``items`` in halves until each half's real encoded document fits ``limit``.
+
+    Measured on the document that will be sent (nesting, indentation, UTF-8 and the widest part
+    numbers included), never estimated. One row that is alone stays alone: the rows are short text
+    fields of a few hundred characters, far below any attachment limit.
+    """
+    widest = (_WIDEST_PART, _WIDEST_PART)
+    if len(items) <= 1 or len(_document(items, user_id, generated_at, widest)) <= limit:
+        return [items]
+    middle = len(items) // 2
+    return _pack(items[:middle], user_id, generated_at, limit) + _pack(
+        items[middle:], user_id, generated_at, limit
+    )
 
 
 def render(export: Export, user_id: int, generated_at: datetime, limit: int) -> list[bytes]:
-    """UTF-8 JSON documents, none larger than ``limit`` bytes (one unless the data is large).
-
-    A single row larger than the limit still gets a document of its own: the rows are short text
-    fields of a few hundred characters, far below any attachment limit.
-    """
-    budget = max(limit - _HEADROOM, 1)
-    parts: list[dict[str, dict[str, list[dict[str, Any]]]]] = [{}]
-    used = 0
-    for table, server, row, size in _rows(export):
-        if used and used + size > budget:
-            parts.append({})
-            used = 0
-        parts[-1].setdefault(table, {}).setdefault(server, []).append(row)
-        used += size
-    documents: list[bytes] = []
-    for number, tables in enumerate(parts, start=1):
-        document: dict[str, Any] = {
-            "schema": SCHEMA_VERSION,
-            "generated_at": generated_at.isoformat(),
-            "user_id": str(user_id),
-        }
-        if len(parts) > 1:
-            document["part"] = number
-            document["parts"] = len(parts)
-        document["tables"] = tables
-        documents.append(json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8"))
-    return documents
+    """UTF-8 JSON documents, none larger than ``limit`` bytes (one unless the data is large)."""
+    groups = _pack(_items(export), user_id, generated_at, limit)
+    if len(groups) == 1:
+        return [_document(groups[0], user_id, generated_at, None)]
+    return [
+        _document(group, user_id, generated_at, (number, len(groups)))
+        for number, group in enumerate(groups, start=1)
+    ]
