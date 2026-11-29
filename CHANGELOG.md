@@ -6,6 +6,14 @@ for how a release is cut.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+Moderation (#229). Migrations 0010 to 0013 apply on upgrade (`aha migrate` runs first). The bot now
+subscribes to the non-privileged `GUILD_MODERATION` gateway event group, which needs no change in the
+Developer Portal. Nothing happens in a server until its admins use the new commands: escalation is
+off, capture of moderation done in Discord needs a mod log, and a server that wants the moderation
+commands should re-invite Aha with the moderation permissions (`/modsetup` shows what is missing).
+
 ### Added
 - Warning expiry and opt-in escalation (#235), migration 0013. A warning counts as active for the
   days a server chooses (`/configure warn-expiry`, 7 to 365, default 90) and is then marked expired by
