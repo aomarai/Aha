@@ -322,6 +322,21 @@ Usage: `/time [tz]`
 
 ## Admin
 
+### `/ban`
+
+Ban a person, for good or for a while.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `user` | yes | Who to ban (they need not be in the server). |
+| `reason` | no | Why (required unless the server allows none). |
+| `duration` | no | Ban for this long (for example 7d); leave out for a permanent ban. |
+| `delete_messages` | no | Delete their messages from the last 0 to 7 days. |
+
+Usage: `/ban <user> [reason] [duration] [delete_messages]`
+
+*servers only; needs: Ban Members.*
+
 ### `/config`
 
 Show this server's settings.
@@ -334,12 +349,25 @@ Change a server setting.
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`. |
-| `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, or 30 to 730 days for mod-… |
+| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; `mod-dm`; `mod-reasons`. |
+| `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, on/off for mod-dm and mod-… |
 
 Usage: `/configure <setting> <value>`
 
 *cooldown: 1 per 5 s per server; servers only; needs: Manage Guild.*
+
+### `/kick`
+
+Remove a member from the server (they can rejoin).
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who to kick. |
+| `reason` | no | Why (required unless the server allows none). |
+
+Usage: `/kick <member> [reason]`
+
+*servers only; needs: Kick Members.*
 
 ### `/modsetup`
 
@@ -359,6 +387,73 @@ Export or delete the data Aha stores for this server.
 Usage: `/serverdata <action> [scope]`
 
 *cooldown: 1 per 10 s per user; servers only; needs: Administrator.*
+
+### `/softban`
+
+Ban and at once unban a member, to delete their recent messages.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who to softban. |
+| `reason` | no | Why (required unless the server allows none). |
+| `delete_messages` | no | Delete their messages from the last 1 to 7 days (default 1). |
+
+Usage: `/softban <member> [reason] [delete_messages]`
+
+*servers only; needs: Ban Members.*
+
+### `/timeout`
+
+Time a member out (they cannot talk or react).
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who to time out. |
+| `duration` | yes | How long, from 1m to 28d (for example 30m, 2h, 7d). |
+| `reason` | no | Why. |
+
+Usage: `/timeout <member> <duration> [reason]`
+
+*servers only; needs: Moderate Members.*
+
+### `/unban`
+
+Lift a ban.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `user` | yes | Who to unban (start typing a name). |
+| `reason` | no | Why. |
+
+Usage: `/unban <user> [reason]`
+
+*servers only; needs: Ban Members.*
+
+### `/untimeout`
+
+End a member's timeout.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Whose timeout to end. |
+| `reason` | no | Why. |
+
+Usage: `/untimeout <member> [reason]`
+
+*servers only; needs: Moderate Members.*
+
+### `/warn`
+
+Warn a member and record a case.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who to warn. |
+| `reason` | no | Why (shown to them and kept in the case). |
+
+Usage: `/warn <member> [reason]`
+
+*servers only; needs: Moderate Members.*
 
 ## Context menus
 

@@ -18,9 +18,19 @@ from aha.modcasestore import ModCaseStore
 from aha.retention import KIND, RetentionSweep, Sweepable
 from aha.summarize_store import UsageStore
 
-__all__ = ["Retention", "setup", "sweepers"]
+__all__ = ["PendingSweeper", "Retention", "setup", "sweepers"]
 
 log = logging.getLogger(__name__)
+
+
+class PendingSweeper:
+    """Adapts the case store's expired-confirmation sweep to :class:`Sweepable`."""
+
+    def __init__(self, store: ModCaseStore) -> None:
+        self._store = store
+
+    async def sweep(self, limit: int) -> int:
+        return await self._store.sweep_pending(limit)
 
 
 def sweepers(db: Database) -> dict[str, Sweepable]:
@@ -33,6 +43,7 @@ def sweepers(db: Database) -> dict[str, Sweepable]:
         "summarize_usage": UsageStore(db),
         "data_exports": ExportStore(db),
         "mod_cases": ModCaseStore(db),
+        "mod_pending": PendingSweeper(ModCaseStore(db)),
     }
 
 

@@ -113,6 +113,8 @@ class Config(commands.Cog):
             disabled=disabled,
             summaries=summaries,
             days=current.mod_retention_days,
+            dm=t("config.on" if current.mod_dm else "config.off", locale),
+            reasons=t("config.on" if current.mod_require_reason else "config.off", locale),
         )
         await reply(ctx, embed=embeds.info(text), ephemeral=True)
 
@@ -125,7 +127,7 @@ class Config(commands.Cog):
         setting="What to change.",
         value=(
             "A channel (or off), a command for disable/enable, on/off for summaries, "
-            "or 30 to 730 days for mod-retention."
+            "on/off for mod-dm and mod-reasons, or 30 to 730 days for mod-retention."
         ),
     )
     @app_commands.default_permissions(manage_guild=True)
@@ -136,7 +138,15 @@ class Config(commands.Cog):
     async def configure(
         self,
         ctx: commands.Context[commands.Bot],
-        setting: Literal["log-channel", "disable", "enable", "summaries", "mod-retention"],
+        setting: Literal[
+            "log-channel",
+            "disable",
+            "enable",
+            "summaries",
+            "mod-retention",
+            "mod-dm",
+            "mod-reasons",
+        ],
         value: str,
     ) -> None:
         """Change one setting. Only members with Manage Server get this far."""
@@ -161,6 +171,14 @@ class Config(commands.Cog):
                 return
             await settings.set_summaries(guild.id, answer == "on", by)
             done = t("config.summaries_on" if answer == "on" else "config.summaries_off", locale)
+        elif setting in ("mod-dm", "mod-reasons"):
+            answer = text.lower()
+            if answer not in ("on", "off"):
+                await reply(ctx, embed=embeds.error(t("config.bad_toggle", locale)), ephemeral=True)
+                return
+            column = "mod_dm" if setting == "mod-dm" else "mod_require_reason"
+            await settings.set_mod_flag(guild.id, column, answer == "on", by)
+            done = t(f"config.{setting}_{answer}", locale)
         elif setting == "mod-retention":
             days = int(text) if text.isascii() and text.isdecimal() and len(text) <= 4 else 0
             if not MOD_RETENTION_MIN <= days <= MOD_RETENTION_MAX:

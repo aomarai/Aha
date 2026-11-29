@@ -149,7 +149,8 @@ def test_config_shows_the_defaults() -> None:
 
     assert text(ctx) == (
         "**Log channel:** not set\n**Disabled commands:** none\n**Summaries:** off\n"
-        "**Moderation cases kept:** 365 days"
+        "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
+        "**Reason required for kick and ban:** on"
     )
     assert settings.calls == [("get", 11)]
 
@@ -166,7 +167,8 @@ def test_config_shows_what_is_set() -> None:
     assert (
         text(ctx)
         == "**Log channel:** <#99>\n**Disabled commands:** `coin`, `roll`\n**Summaries:** off\n"
-        "**Moderation cases kept:** 365 days"
+        "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
+        "**Reason required for kick and ban:** on"
     )
 
 
@@ -487,7 +489,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
     channel, disabled = "**Log-Kanal:** nicht gesetzt", "**Deaktivierte Befehle:**"
     assert text(ctx) == (
         f"{channel}\n{disabled} `roll`\n**Zusammenfassungen:** aus\n"
-        "**Moderationsfälle werden aufbewahrt:** 365 Tage"
+        "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
+        "**Grund bei Kick und Bann nötig:** an"
     )
 
     cog = make(FakeSettings())
@@ -495,7 +498,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
     assert text(ctx) == (
         f"{channel}\n{disabled} keine\n**Zusammenfassungen:** aus\n"
-        "**Moderationsfälle werden aufbewahrt:** 365 Tage"
+        "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
+        "**Grund bei Kick und Bann nötig:** an"
     )
 
     cog = make(None)
@@ -564,7 +568,10 @@ def test_the_view_shows_when_summaries_are_on() -> None:
 
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
 
-    assert text(ctx).endswith("**Summaries:** on\n**Moderation cases kept:** 365 days")
+    assert text(ctx).endswith(
+        "**Summaries:** on\n**Moderation cases kept:** 365 days\n"
+        "**Message people when sanctioned:** on\n**Reason required for kick and ban:** on"
+    )
 
 
 def test_summaries_switch_in_german() -> None:

@@ -24,6 +24,7 @@ USER_TABLES = frozenset(
         "event_rsvps",
         "data_exports",
         "mod_cases",
+        "mod_pending",
     }
 )
 
@@ -37,6 +38,7 @@ GUILD_TABLES = frozenset(
         "events",
         "mod_cases",
         "mod_case_counters",
+        "mod_pending",
     }
 )
 

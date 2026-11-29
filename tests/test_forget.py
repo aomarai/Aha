@@ -198,6 +198,7 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "event_rsvps",
         "data_exports",
         "mod_cases",
+        "mod_pending",
     } == USER_TABLES
     assert {
         "scheduled_jobs",
@@ -207,6 +208,7 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "events",
         "mod_cases",
         "mod_case_counters",
+        "mod_pending",
     } == GUILD_TABLES
 
 

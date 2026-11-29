@@ -7,6 +7,19 @@ for how a release is cut.
 ## [Unreleased]
 
 ### Added
+- `/warn`, `/timeout`, `/untimeout`, `/kick`, `/ban` (permanent or for a length, with message
+  deletion), `/softban` and `/unban` (with a search over the server's bans) (#232). Aha checks the
+  invoker's role against the target's on every use and again when the confirm button of a kick, ban
+  or softban is pressed; each action is recorded as a numbered case and carries the moderator in
+  Discord's audit log. The person is messaged first (a server can turn that off with
+  `/configure mod-dm off`), a reason is required for kick, ban and softban unless
+  `/configure mod-reasons off`, and a temporary ban is lifted by a scheduled job exactly once.
+  Migration 0011.
+- `/configure mod-retention`: how long a server keeps moderation cases, 30 to 730 days (#231).
+- Moderation cases (migration 0010): numbered per server, deleted by the daily clean-up after the
+  server's retention, included in `/mydata` and `/serverdata`. `/forgetme` deletes cases about you,
+  removes your id from cases you handled and warns you first about any temporary ban it would stop
+  from ending (#231).
 - `/modsetup` (Manage Server): which permissions Aha holds for moderation, which roles sit above
   Aha's own, and a link that re-authorises Aha with exactly the missing permissions (#230).
 - `aha.modperms`: the permission and hierarchy rules every moderation command will share. Aha checks
