@@ -115,6 +115,12 @@ class Config(commands.Cog):
             days=current.mod_retention_days,
             dm=t("config.on" if current.mod_dm else "config.off", locale),
             reasons=t("config.on" if current.mod_require_reason else "config.off", locale),
+            modlog=(
+                f"<#{current.mod_log_channel_id}>"
+                if current.mod_log_channel_id
+                else t("config.not_set", locale)
+            ),
+            capture=t("config.on" if current.mod_capture else "config.off", locale),
         )
         await reply(ctx, embed=embeds.info(text), ephemeral=True)
 
@@ -127,7 +133,8 @@ class Config(commands.Cog):
         setting="What to change.",
         value=(
             "A channel (or off), a command for disable/enable, on/off for summaries, "
-            "on/off for mod-dm and mod-reasons, or 30 to 730 days for mod-retention."
+            "on/off for mod-dm, mod-reasons and mod-capture, a channel (or off) for mod-log, "
+            "or 30 to 730 days for mod-retention."
         ),
     )
     @app_commands.default_permissions(manage_guild=True)
@@ -146,6 +153,8 @@ class Config(commands.Cog):
             "mod-retention",
             "mod-dm",
             "mod-reasons",
+            "mod-log",
+            "mod-capture",
         ],
         value: str,
     ) -> None:
@@ -171,12 +180,24 @@ class Config(commands.Cog):
                 return
             await settings.set_summaries(guild.id, answer == "on", by)
             done = t("config.summaries_on" if answer == "on" else "config.summaries_off", locale)
-        elif setting in ("mod-dm", "mod-reasons"):
+        elif setting == "mod-log":
+            channel_id = self._parse_channel(guild, text)
+            if channel_id is False:
+                message = t("config.bad_channel", locale)
+                await reply(ctx, embed=embeds.error(message), ephemeral=True)
+                return
+            await settings.set_mod_log_channel(guild.id, channel_id, by)
+            done = t("config.modlog_cleared" if channel_id is None else "config.modlog_set", locale)
+        elif setting in ("mod-dm", "mod-reasons", "mod-capture"):
             answer = text.lower()
             if answer not in ("on", "off"):
                 await reply(ctx, embed=embeds.error(t("config.bad_toggle", locale)), ephemeral=True)
                 return
-            column = "mod_dm" if setting == "mod-dm" else "mod_require_reason"
+            column = {
+                "mod-dm": "mod_dm",
+                "mod-reasons": "mod_require_reason",
+                "mod-capture": "mod_capture",
+            }[setting]
             await settings.set_mod_flag(guild.id, column, answer == "on", by)
             done = t(f"config.{setting}_{answer}", locale)
         elif setting == "mod-retention":

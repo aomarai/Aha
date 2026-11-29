@@ -349,8 +349,8 @@ Change a server setting.
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; `mod-dm`; `mod-reasons`. |
-| `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, on/off for mod-dm and mod-… |
+| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; `mod-dm`; `mod-reasons`; `mod-log`; `mod-capture`. |
+| `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, on/off for mod-dm, mod-… |
 
 Usage: `/configure <setting> <value>`
 

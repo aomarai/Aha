@@ -251,6 +251,17 @@ every change must keep:
   pure SQL, excluded from mutation, covered by the real-PostgreSQL tests. The commands are flat
   (`/event`, `/events`, `/myevents`, `/cancelevent`) because help, the docs generator and the
   translator have no command-group support yet.
+- Moderation (`aha.modperms`, `aha.moderation`, `aha.modcasestore`, `aha.modlog`, `cogs/moderation.py`,
+  `cogs/modlog.py`, `cogs/modsetup.py`, #229): Discord is the system of record for a sanction and a
+  case is Aha's note about it, so deleting a case never lifts a ban. `modperms.check_action` (pure)
+  re-checks the **invoker's** hierarchy because Discord checks only the bot's; run it on every use
+  and again on the confirm click. Kick, ban and softban wait in `mod_pending` under a nonce and are
+  taken with one atomic DELETE. The order is DM, Discord call, case; a failed call opens no case and
+  a failed case insert never undoes the sanction. A new ban or an unban supersedes earlier ban cases
+  in `open_case`'s own transaction (`close_bans`), so a stale `mod_unban` job cannot lift it. The
+  mod-log post is a job created in the case's transaction; native audit entries are captured by
+  `modlog.capture` and deduped on `audit_entry_id`. `modcasestore.py` is pure SQL, excluded from
+  mutation, covered by the real-PostgreSQL tests. Case data is staff-only, per server, never shared.
 - Scheduled work: due jobs live in `scheduled_jobs` and any pod runs them (`aha.scheduler`,
   `aha.jobstore`, see `docs/scheduler.md`). Handlers are at-least-once: make them idempotent, never
   rely on in-memory timers for anything that must fire. `jobstore.py` is pure SQL, excluded from

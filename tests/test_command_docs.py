@@ -57,7 +57,7 @@ def test_a_choice_named_like_its_value_is_listed_once() -> None:
 
     assert (
         "Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; "
-        "`mod-dm`; `mod-reasons`." in text
+        "`mod-dm`; `mod-reasons`; `mod-log`; `mod-capture`." in text
     )
 
 

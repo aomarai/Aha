@@ -40,6 +40,12 @@ class FakeSettings:
     async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
         self.calls.append(("retention", guild_id, days, by))
 
+    async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
+        self.calls.append(("flag", guild_id, column, value, by))
+
+    async def set_mod_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
+        self.calls.append(("modlog", guild_id, channel_id, by))
+
     async def disable(self, guild_id: int, command: str, by: int) -> None:
         self.calls.append(("disable", guild_id, command, by))
 
@@ -150,7 +156,8 @@ def test_config_shows_the_defaults() -> None:
     assert text(ctx) == (
         "**Log channel:** not set\n**Disabled commands:** none\n**Summaries:** off\n"
         "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
-        "**Reason required for kick and ban:** on"
+        "**Reason required for kick and ban:** on\n**Mod log:** not set\n"
+        "**Record moderation done in Discord:** on"
     )
     assert settings.calls == [("get", 11)]
 
@@ -168,7 +175,8 @@ def test_config_shows_what_is_set() -> None:
         text(ctx)
         == "**Log channel:** <#99>\n**Disabled commands:** `coin`, `roll`\n**Summaries:** off\n"
         "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
-        "**Reason required for kick and ban:** on"
+        "**Reason required for kick and ban:** on\n**Mod log:** not set\n"
+        "**Record moderation done in Discord:** on"
     )
 
 
@@ -362,6 +370,24 @@ def test_the_cog_builds_its_stores_on_the_bots_database(monkeypatch: pytest.Monk
     assert cast("Any", Config(cast("Any", FakeBot(FakeSettings()))))._shows is None
 
 
+def test_the_cog_builds_the_case_store_on_the_bots_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[Any] = []
+
+    def make(db: Any) -> str:
+        built.append(db)
+        return "cases"
+
+    monkeypatch.setattr(config_module, "ModCaseStore", make)
+    database = Named()
+
+    cog = Config(cast("Any", FakeBot(FakeSettings(), db=database)))
+
+    assert built == [database] and cast("Any", cog)._cases == "cases"
+    assert cast("Any", Config(cast("Any", FakeBot(FakeSettings()))))._cases is None
+
+
 def test_the_purge_also_deletes_the_shows_followed_in_that_guild() -> None:
     settings, jobs, shows = FakeSettings(), FakeJobs(), FakeShows()
     cog = Config(cast("Any", FakeBot(settings)), cast("Any", jobs), cast("Any", shows))
@@ -490,7 +516,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
     assert text(ctx) == (
         f"{channel}\n{disabled} `roll`\n**Zusammenfassungen:** aus\n"
         "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
-        "**Grund bei Kick und Bann nötig:** an"
+        "**Grund bei Kick und Bann nötig:** an\n**Mod-Log:** nicht gesetzt\n"
+        "**Moderation in Discord erfassen:** an"
     )
 
     cog = make(FakeSettings())
@@ -499,7 +526,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
     assert text(ctx) == (
         f"{channel}\n{disabled} keine\n**Zusammenfassungen:** aus\n"
         "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
-        "**Grund bei Kick und Bann nötig:** an"
+        "**Grund bei Kick und Bann nötig:** an\n**Mod-Log:** nicht gesetzt\n"
+        "**Moderation in Discord erfassen:** an"
     )
 
     cog = make(None)
@@ -570,7 +598,8 @@ def test_the_view_shows_when_summaries_are_on() -> None:
 
     assert text(ctx).endswith(
         "**Summaries:** on\n**Moderation cases kept:** 365 days\n"
-        "**Message people when sanctioned:** on\n**Reason required for kick and ban:** on"
+        "**Message people when sanctioned:** on\n**Reason required for kick and ban:** on\n"
+        "**Mod log:** not set\n**Record moderation done in Discord:** on"
     )
 
 
@@ -750,3 +779,116 @@ def test_a_departed_guilds_moderation_cases_are_purged_with_its_other_data() -> 
     asyncio.run(cog.purge_guild(purge_job()))
 
     assert cases.purged == [11]
+
+
+def test_the_mod_log_channel_is_set_and_cleared() -> None:
+    for value, expected, channel_id, done in (
+        (
+            "55",
+            ("modlog", 11, 55, 33),
+            55,
+            "Moderation cases are now posted to that channel. Keep it staff-only.",
+        ),
+        ("off", ("modlog", 11, None, 33), None, "Moderation cases are no longer posted anywhere."),
+    ):
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot), channels={55: FakeChannel(55)})
+
+        configure(cog, ctx, "mod-log", value)
+
+        assert settings.calls == [expected] and channel_id == expected[2]
+        assert text(ctx) == done
+
+
+def test_a_bad_mod_log_channel_is_refused() -> None:
+    settings = FakeSettings()
+    cog = make(settings)
+    ctx = ctx_for(cast("Any", cog.bot))
+
+    configure(cog, ctx, "mod-log", "nonsense")
+
+    assert settings.calls == []
+    assert text(ctx) == "Give a text channel in this server, or `off`."
+
+
+def test_capture_of_moderation_done_in_discord_is_switched_on_and_off() -> None:
+    recorded = (
+        "Bans, kicks and timeouts made in Discord itself are now recorded as cases "
+        "(once a mod log is set and Aha can view the audit log)."
+    )
+    for answer, enabled, done in (
+        ("on", True, recorded),
+        ("off", False, "Moderation done in Discord itself is no longer recorded."),
+    ):
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot))
+
+        configure(cog, ctx, "mod-capture", answer)
+
+        assert settings.calls == [("flag", 11, "mod_capture", enabled, 33)]
+        assert text(ctx) == done
+
+
+def test_the_view_shows_a_configured_mod_log_and_a_capture_opt_out() -> None:
+    cog = make(FakeSettings(GuildSettings(11, mod_log_channel_id=55, mod_capture=False)))
+    ctx = ctx_for(cast("Any", cog.bot))
+
+    asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
+
+    assert text(ctx).endswith("**Mod log:** <#55>\n**Record moderation done in Discord:** off")
+
+
+def test_the_sanction_message_and_reason_settings_are_switched_on_and_off() -> None:
+    cases = (
+        (
+            "mod-dm",
+            "on",
+            True,
+            "mod_dm",
+            "People are now sent a message when you warn, time out, kick or ban them.",
+        ),
+        (
+            "mod-dm",
+            "OFF",
+            False,
+            "mod_dm",
+            "People are no longer sent a message when you sanction them.",
+        ),
+        (
+            "mod-reasons",
+            "on",
+            True,
+            "mod_require_reason",
+            "Kick, ban and softban now need a reason.",
+        ),
+        (
+            "mod-reasons",
+            " off ",
+            False,
+            "mod_require_reason",
+            "Kick, ban and softban no longer need a reason.",
+        ),
+    )
+    for setting, answer, enabled, column, done in cases:
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot))
+
+        configure(cog, ctx, setting, answer)
+
+        assert settings.calls == [("flag", 11, column, enabled, 33)]
+        assert text(ctx) == done
+
+
+def test_anything_but_on_or_off_is_refused_for_the_moderation_switches() -> None:
+    for setting in ("mod-dm", "mod-reasons", "mod-capture"):
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot))
+
+        configure(cog, ctx, setting, "maybe")
+
+        assert settings.calls == []
+        assert text(ctx) == "Say `on` or `off`."

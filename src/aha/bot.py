@@ -70,6 +70,7 @@ COG_MODULES: tuple[str, ...] = (
     "aha.cogs.serverdata",
     "aha.cogs.modsetup",
     "aha.cogs.moderation",
+    "aha.cogs.modlog",
     "aha.cogs.forget",
     "aha.cogs.mydata",
     "aha.cogs.retention",
@@ -117,12 +118,15 @@ def gateway_intents() -> discord.Intents:
     * ``voice_states`` (not privileged): who is in which voice channel, and the voice server updates
       the bot forwards to Lavalink. Without it Discord sends no voice events, so the player could
       never join a channel (ADR 0002 section 4). It also lets the bot see when it is alone.
+    * ``moderation`` (``GUILD_MODERATION``, not privileged): audit-log entries, so a ban, kick or
+      timeout made in Discord's own interface can become a case (#234). Discord sends them only
+      while Aha holds View Audit Log, and Aha uses them only when a server configured a mod log.
     Nothing else: no message events at all. Commands are slash commands and menus only (the
     ``@Aha command`` surface was removed, #101).
 
     Add an intent here only together with the feature that needs it.
     """
-    return discord.Intents(guilds=True, voice_states=True)
+    return discord.Intents(guilds=True, voice_states=True, moderation=True)
 
 
 _ACTIVITY_TYPES = {
