@@ -55,7 +55,7 @@ def test_the_reference_describes_options_choices_and_limits() -> None:
 def test_a_choice_named_like_its_value_is_listed_once() -> None:
     text = gen.build_markdown()
 
-    assert "Choices: `log-channel`; `disable`; `enable`; `summaries`." in text
+    assert "Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`." in text
 
 
 def test_categories_follow_the_order_help_uses() -> None:

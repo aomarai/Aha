@@ -45,6 +45,9 @@ class SettingsBackend(Protocol):
     async def set_summaries(self, guild_id: int, enabled: bool, by: int) -> None:
         """Turn summaries on or off."""
 
+    async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
+        """Set how long moderation cases are kept."""
+
     async def disable(self, guild_id: int, command: str, by: int) -> None:
         """Disable a command."""
 
@@ -85,6 +88,10 @@ class GuildSettingsCache:
 
     async def set_summaries(self, guild_id: int, enabled: bool, by: int) -> None:
         await self._store.set_summaries(guild_id, enabled, by)
+        self._entries.pop(guild_id, None)
+
+    async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
+        await self._store.set_mod_retention(guild_id, days, by)
         self._entries.pop(guild_id, None)
 
     async def disable(self, guild_id: int, command: str, by: int) -> None:

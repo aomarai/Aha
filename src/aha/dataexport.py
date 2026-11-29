@@ -22,6 +22,7 @@ from aha.eventstore import EventStore
 from aha.exportstore import ExportStore
 from aha.guildsettings_store import GuildSettingsStore
 from aha.jobstore import JobStore
+from aha.modcasestore import ModCaseStore
 from aha.queuestore import QueueStore
 from aha.showstore import ShowStore
 from aha.summarize_store import UsageStore
@@ -58,6 +59,7 @@ EXPORTERS: tuple[type[Any], ...] = (
     QueueStore,
     EventStore,
     ExportStore,
+    ModCaseStore,
 )
 
 

@@ -334,8 +334,8 @@ Change a server setting.
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`. |
-| `value` | yes | A channel (or off), a command for disable/enable, or on/off for summaries. |
+| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`. |
+| `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, or 30 to 730 days for mod-… |
 
 Usage: `/configure <setting> <value>`
 
@@ -354,7 +354,7 @@ Export or delete the data Aha stores for this server.
 | Option | Required | Description |
 |--------|----------|-------------|
 | `action` | yes | Export a copy, or delete. Choices: `export`; `delete`. |
-| `scope` | no | What to delete: everything, or one feature's data (default: everything). Choices: `all`; `settings`; `events`; `music`; `shows`; `reminders`. |
+| `scope` | no | What to delete: everything, or one feature's data (default: everything). Choices: `all`; `settings`; `events`; `music`; `shows`; `reminders`; `moderation`. |
 
 Usage: `/serverdata <action> [scope]`
 

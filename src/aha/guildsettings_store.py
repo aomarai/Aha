@@ -24,6 +24,8 @@ class GuildSettings:
     log_channel_id: int | None = None
     #: Whether ``/summarize`` may send text from this server to the model API (off by default).
     summaries_enabled: bool = False
+    #: Days a moderation case is kept (30 to 730).
+    mod_retention_days: int = 365
 
 
 class GuildSettingsStore:
@@ -36,7 +38,8 @@ class GuildSettingsStore:
         """The guild's row, or ``None`` when it has never changed a setting."""
         async with self._db.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT locale, disabled_commands, log_channel_id, summaries_enabled "
+                "SELECT locale, disabled_commands, log_channel_id, summaries_enabled, "
+                "mod_retention_days "
                 "FROM guild_settings "
                 "WHERE guild_id = $1",
                 guild_id,
@@ -49,6 +52,7 @@ class GuildSettingsStore:
             disabled_commands=frozenset(row["disabled_commands"]),
             log_channel_id=row["log_channel_id"],
             summaries_enabled=row["summaries_enabled"],
+            mod_retention_days=row["mod_retention_days"],
         )
 
     async def set_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
@@ -72,6 +76,18 @@ class GuildSettingsStore:
                 "SET summaries_enabled = $2, updated_by = $3, updated_at = now()",
                 guild_id,
                 enabled,
+                by,
+            )
+
+    async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
+        """Set how many days the server keeps moderation cases (30 to 730)."""
+        async with self._db.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO guild_settings (guild_id, mod_retention_days, updated_by) "
+                "VALUES ($1, $2, $3) ON CONFLICT (guild_id) DO UPDATE "
+                "SET mod_retention_days = $2, updated_by = $3, updated_at = now()",
+                guild_id,
+                days,
                 by,
             )
 
@@ -122,7 +138,8 @@ class GuildSettingsStore:
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT guild_id, locale, disabled_commands, log_channel_id, summaries_enabled, "
-                "updated_at, updated_by FROM guild_settings WHERE guild_id = $1",
+                "mod_retention_days, updated_at, updated_by FROM guild_settings "
+                "WHERE guild_id = $1",
                 guild_id,
             )
         return {"guild_settings": [dict(row) for row in rows]}

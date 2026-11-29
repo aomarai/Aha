@@ -37,6 +37,9 @@ class FakeSettings:
     async def set_summaries(self, guild_id: int, enabled: bool, by: int) -> None:
         self.calls.append(("summaries", guild_id, enabled, by))
 
+    async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
+        self.calls.append(("retention", guild_id, days, by))
+
     async def disable(self, guild_id: int, command: str, by: int) -> None:
         self.calls.append(("disable", guild_id, command, by))
 
@@ -144,7 +147,10 @@ def test_config_shows_the_defaults() -> None:
 
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
 
-    assert text(ctx) == "**Log channel:** not set\n**Disabled commands:** none\n**Summaries:** off"
+    assert text(ctx) == (
+        "**Log channel:** not set\n**Disabled commands:** none\n**Summaries:** off\n"
+        "**Moderation cases kept:** 365 days"
+    )
     assert settings.calls == [("get", 11)]
 
 
@@ -159,7 +165,8 @@ def test_config_shows_what_is_set() -> None:
 
     assert (
         text(ctx)
-        == "**Log channel:** <#99>\n**Disabled commands:** `coin`, `roll`\n**Summaries:** off"
+        == "**Log channel:** <#99>\n**Disabled commands:** `coin`, `roll`\n**Summaries:** off\n"
+        "**Moderation cases kept:** 365 days"
     )
 
 
@@ -478,12 +485,18 @@ def test_config_speaks_german_to_a_german_client() -> None:
     ctx = german(ctx_for(cast("Any", cog.bot)))
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
     channel, disabled = "**Log-Kanal:** nicht gesetzt", "**Deaktivierte Befehle:**"
-    assert text(ctx) == f"{channel}\n{disabled} `roll`\n**Zusammenfassungen:** aus"
+    assert text(ctx) == (
+        f"{channel}\n{disabled} `roll`\n**Zusammenfassungen:** aus\n"
+        "**Moderationsfälle werden aufbewahrt:** 365 Tage"
+    )
 
     cog = make(FakeSettings())
     ctx = german(ctx_for(cast("Any", cog.bot)))
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
-    assert text(ctx) == f"{channel}\n{disabled} keine\n**Zusammenfassungen:** aus"
+    assert text(ctx) == (
+        f"{channel}\n{disabled} keine\n**Zusammenfassungen:** aus\n"
+        "**Moderationsfälle werden aufbewahrt:** 365 Tage"
+    )
 
     cog = make(None)
     ctx = german(ctx_for(cast("Any", cog.bot)))
@@ -551,7 +564,7 @@ def test_the_view_shows_when_summaries_are_on() -> None:
 
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
 
-    assert text(ctx).endswith("**Summaries:** on")
+    assert text(ctx).endswith("**Summaries:** on\n**Moderation cases kept:** 365 days")
 
 
 def test_summaries_switch_in_german() -> None:
@@ -675,3 +688,58 @@ def test_an_explicit_event_store_is_used_as_given(monkeypatch: pytest.MonkeyPatc
     )
 
     assert cast("Any", cog)._events is events
+
+
+def test_the_moderation_retention_is_set_within_its_range() -> None:
+    for text_in, days in ((" 30 ", 30), ("365", 365), ("730", 730)):
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot))
+
+        configure(cog, ctx, "mod-retention", text_in)
+
+        assert settings.calls == [("retention", 11, days, 33)]
+        assert text(ctx) == (
+            f"Moderation cases are now kept for {days} days. "
+            "Older ones are deleted by the daily clean-up."
+        )
+
+
+def test_a_retention_outside_30_to_730_days_or_not_a_number_is_refused() -> None:
+    for bad in ("29", "731", "0", "-5", "1.5", "abc", "", "99999", "١٢٣"):
+        settings = FakeSettings()
+        cog = make(settings)
+        ctx = ctx_for(cast("Any", cog.bot))
+
+        configure(cog, ctx, "mod-retention", bad)
+
+        assert settings.calls == [], bad
+        assert text(ctx) == "Give a number of days from 30 to 730.", bad
+
+
+def test_the_retention_answers_in_german() -> None:
+    cog = make(FakeSettings())
+    ctx = german(ctx_for(cast("Any", cog.bot)))
+
+    configure(cog, ctx, "mod-retention", "5")
+
+    assert text(ctx) == "Gib eine Anzahl Tage von 30 bis 730 an."
+
+
+def test_a_departed_guilds_moderation_cases_are_purged_with_its_other_data() -> None:
+    class Cases:
+        def __init__(self) -> None:
+            self.purged: list[int] = []
+
+        async def purge_guild(self, guild_id: int) -> int:
+            self.purged.append(guild_id)
+            return 2
+
+    cases = Cases()
+    cog = Config(
+        cast("Any", FakeBot(FakeSettings())), cast("Any", FakeJobs()), cases=cast("Any", cases)
+    )
+
+    asyncio.run(cog.purge_guild(purge_job()))
+
+    assert cases.purged == [11]

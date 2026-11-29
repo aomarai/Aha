@@ -38,6 +38,7 @@ from aha.guilddata import GuildStores
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
 from aha.identify import IdentifyCoordinator
 from aha.jobstore import JobStore
+from aha.modcasestore import ModCaseStore
 from aha.privacy import GUILD_TABLES
 from aha.queuestore import QueueFullError, QueueStore
 from aha.showstore import ShowLimitError, ShowStore
@@ -499,9 +500,14 @@ async def test_forgetme_removes_every_row_belonging_to_the_user(
     await events.set_rsvp(theirs, 7, "going")  # their answer goes, the event stays
     exports = ExportStore(store._db)
     assert await exports.claim(7, 3600) is None and await exports.claim(8, 3600) is None
-    result = await purge_user(store, settings_store, usage, shows, queue, events, exports, 7)
+    moderation = ModCaseStore(store._db)
+    result = await purge_user(
+        store, settings_store, usage, shows, queue, events, exports, moderation, 7
+    )
 
-    assert result == UserPurge(jobs=2, settings=2, usage=1, shows=0, tracks=1, events=2, exports=1)
+    assert result == UserPurge(
+        jobs=2, settings=2, usage=1, shows=0, tracks=1, events=2, exports=1, cases=0
+    )
     assert await exports.claim(8, 3600) is not None  # the other user's slot is still taken
     assert await events.get(hosted) is None and await events.get(theirs) is not None
     assert await usage.consume(8, 1) is None  # the other user's counter survived
@@ -1430,6 +1436,7 @@ def _guild_stores(store: JobStore, settings_store: GuildSettingsStore) -> GuildS
         queue=QueueStore(db),
         events=EventStore(db),
         jobs=store,
+        cases=ModCaseStore(db),
     )
 
 
@@ -1471,6 +1478,8 @@ async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_s
         "voice_queue",
         "show_subscriptions",
         "scheduled_jobs",
+        "mod_cases",  # present but empty: nothing moderated in the fixture
+        "mod_case_counters",
     }
     assert "private" not in json.dumps(exported.tables, default=str)  # no reminder text
     assert [r["user_id"] for r in exported.tables["event_rsvps"]] == [8]
@@ -1512,3 +1521,295 @@ async def test_serverdata_all_leaves_no_row_of_any_guild_table_for_that_guild_on
     async with store._db.acquire() as conn:
         orphans = await conn.fetchval("SELECT count(*) FROM event_rsvps")
     assert orphans == 1  # only guild 2's answer is left: the cascade took guild 1's
+
+
+# ----------------------------------------------------------------------- moderation cases (#231)
+
+
+async def _job(store: JobStore, job_id: int) -> Any:
+    async with store._db.acquire() as conn:
+        return await conn.fetchrow("SELECT * FROM scheduled_jobs WHERE id = $1", job_id)
+
+
+@pytest_asyncio.fixture
+async def cases(store: JobStore) -> ModCaseStore:
+    return ModCaseStore(store._db)
+
+
+async def _case(cases: ModCaseStore, guild: int = 1, **kwargs: Any) -> Any:
+    args: dict[str, Any] = {"target_id": 50, "moderator_id": 60, "reason": "spam"}
+    args.update(kwargs)
+    action = args.pop("action", "warn")
+    return await cases.open_case(guild, action, **args)
+
+
+async def test_case_numbers_are_per_server_and_gapless_under_concurrency(
+    cases: ModCaseStore,
+) -> None:
+    opened = await asyncio.gather(*(_case(cases, 1) for _ in range(20)))
+    other = await _case(cases, 2)
+
+    assert sorted(case.case_no for case in opened) == list(range(1, 21))
+    assert other.case_no == 1
+
+
+async def test_a_redelivered_audit_entry_is_a_no_op_and_takes_no_number(
+    cases: ModCaseStore,
+) -> None:
+    first = await _case(cases, source="native", audit_entry_id=999)
+    again = await _case(cases, source="native", audit_entry_id=999)
+    racing = await asyncio.gather(
+        *(_case(cases, source="native", audit_entry_id=1000) for _ in range(5))
+    )
+    after = await _case(cases)
+
+    assert first.case_no == 1 and again is None
+    assert [case for case in racing if case is not None] != []
+    assert len([case for case in racing if case is not None]) == 1
+    assert after.case_no == 3  # no number was burnt by the duplicates
+
+
+async def test_a_case_is_read_back_and_its_reason_edited_without_changing_the_moderator(
+    cases: ModCaseStore,
+) -> None:
+    opened = await _case(cases, action="timeout", duration_s=600, channel_id=9)
+
+    got = await cases.get(1, opened.case_no)
+    edited = await cases.edit_reason(1, opened.case_no, "better reason")
+
+    assert got is not None and got == opened
+    assert (got.action, got.duration_s, got.channel_id, got.status) == ("timeout", 600, 9, "active")
+    assert edited is not None and edited.reason == "better reason"
+    assert edited.moderator_id == 60 and edited.created_at == opened.created_at
+    assert await cases.edit_reason(1, 99, "x") is None
+    assert await cases.get(1, 99) is None and await cases.get(2, 1) is None
+
+
+async def test_the_database_refuses_an_unknown_action_and_an_overlong_reason(
+    cases: ModCaseStore,
+) -> None:
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _case(cases, action="smite")
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _case(cases, reason="x" * 513)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _case(cases, duration_s=0)
+    assert (await _case(cases, reason="x" * 512)).case_no == 1  # the failed ones took no number
+
+
+async def test_listing_a_members_cases_pages_newest_first(cases: ModCaseStore) -> None:
+    for _ in range(5):
+        await _case(cases)
+    await _case(cases, target_id=51)
+    await _case(cases, 2)
+
+    first = await cases.list_for_target(1, 50, 2)
+    second = await cases.list_for_target(1, 50, 2, before=first[-1].case_no)
+    rest = await cases.list_for_target(1, 50, 10, before=second[-1].case_no)
+
+    assert [c.case_no for c in first] == [5, 4]
+    assert [c.case_no for c in second] == [3, 2]
+    assert [c.case_no for c in rest] == [1]
+    assert await cases.list_for_target(1, 99, 5) == []
+
+
+async def test_status_and_log_message_are_recorded(cases: ModCaseStore) -> None:
+    opened = await _case(cases)
+
+    assert await cases.set_status(1, opened.case_no, "revoked") is True
+    assert await cases.set_status(1, 99, "revoked") is False
+    await cases.set_log_message(1, opened.case_no, 777)
+
+    got = await cases.get(1, opened.case_no)
+    assert got is not None and (got.status, got.log_message_id) == ("revoked", 777)
+
+
+async def test_a_case_with_a_job_owns_it_and_advancing_is_a_compare_and_swap(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    opened = await _case(
+        cases, action="ban", expires_at=_later(3600), job_kind="mod_expire", job_run_at=_later(3600)
+    )
+    assert opened.job_id is not None
+    job = await _job(store, opened.job_id)
+    assert job is not None and job["kind"] == "mod_expire"
+    assert (job["guild_id"], job["user_id"], json.loads(job["payload"])) == (
+        1,
+        None,
+        {"case_no": 1},
+    )
+
+    assert await cases.advance_job(1, 1, opened.job_id + 1000) is False  # a stale delivery
+    assert await cases.advance_job(1, 1, opened.job_id, next_job=("mod_expire", _later(60)))
+    moved = await cases.get(1, 1)
+    assert moved is not None and moved.job_id not in (None, opened.job_id)
+    assert await cases.advance_job(1, 1, opened.job_id) is False  # redelivery of the old one
+    assert await cases.advance_job(1, 1, moved.job_id)
+    ended = await cases.get(1, 1)
+    assert ended is not None and ended.job_id is None
+
+
+async def test_forgetting_a_person_deletes_cases_about_them_and_anonymises_their_work(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    about = await _case(
+        cases, target_id=7, expires_at=_later(3600), job_kind="mod_expire", job_run_at=_later(3600)
+    )
+    handled = await _case(cases, target_id=8, moderator_id=7)
+    untouched = await _case(cases, target_id=8, moderator_id=9)
+
+    changed = await cases.purge_user(7)
+
+    assert changed == 2
+    assert await cases.get(1, about.case_no) is None
+    assert about.job_id is not None and await _job(store, about.job_id) is None  # the job went too
+    kept = await cases.get(1, handled.case_no)
+    assert kept is not None and kept.moderator_id is None and kept.target_id == 8
+    assert (await cases.get(1, untouched.case_no)) == untouched
+    assert await cases.purge_user(7) == 0
+    assert (await _case(cases)).case_no == 4  # numbering carries on
+
+
+async def test_active_temporary_bans_are_listed_for_the_forget_warning(
+    cases: ModCaseStore,
+) -> None:
+    now = datetime.now(UTC)
+    soon, later = _later(3600), _later(7200)
+    await _case(cases, 2, action="ban", target_id=7, expires_at=later)
+    await _case(cases, 1, action="ban", target_id=7, expires_at=soon)
+    await _case(cases, 1, action="ban", target_id=7)  # permanent: no end to cancel
+    await _case(cases, 1, action="ban", target_id=7, expires_at=_later(-60))  # already over
+    revoked = await _case(cases, 1, action="ban", target_id=7, expires_at=soon)
+    await cases.set_status(1, revoked.case_no, "revoked")
+    await _case(cases, 1, action="timeout", target_id=7, expires_at=soon)  # Discord ends those
+    await _case(cases, 1, action="ban", target_id=8, expires_at=soon)
+
+    bans = await cases.active_temporary_bans(7, now)
+
+    assert [guild for guild, _ in bans] == [1, 2]
+    assert bans[0][1] == soon and bans[1][1] == later
+
+
+async def test_a_guild_purge_deletes_its_cases_jobs_and_counter_and_only_its(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    mine = await _case(
+        cases, 1, expires_at=_later(60), job_kind="mod_expire", job_run_at=_later(60)
+    )
+    await _case(cases, 2)
+    assert await cases.count_guild(1) == {"mod_cases": 1, "mod_case_counters": 1}
+
+    assert await cases.purge_guild(1) == 1
+
+    assert await cases.count_guild(1) == {"mod_cases": 0, "mod_case_counters": 0}
+    assert await cases.count_guild(2) == {"mod_cases": 1, "mod_case_counters": 1}
+    assert mine.job_id is not None and await _job(store, mine.job_id) is None
+    assert (await _case(cases, 1)).case_no == 1  # a re-invited server starts again
+
+
+async def test_the_exports_show_the_target_everything_but_the_moderator(
+    cases: ModCaseStore,
+) -> None:
+    await _case(cases, target_id=7, moderator_id=60, reason="about me")
+    await _case(cases, target_id=50, moderator_id=7, reason="what I did")
+
+    export = (await cases.export_user(7))["mod_cases"]
+    guild = await cases.export_guild(1)
+
+    by_role = {row["as"]: row for row in export}
+    assert by_role["target"]["reason"] == "about me"
+    assert "moderator_id" not in by_role["target"]
+    assert by_role["moderator"]["reason"] == "what I did"
+    assert "target_id" not in by_role["moderator"]
+    assert {row["case_no"] for row in guild["mod_cases"]} == {1, 2}
+    assert guild["mod_case_counters"] == [{"guild_id": 1, "last_case": 2}]
+    assert {"mod_cases"} == ModCaseStore.EXPORTS
+
+
+async def test_the_sweep_uses_each_servers_retention_and_keeps_running_sanctions(
+    store: JobStore, cases: ModCaseStore, settings_store: GuildSettingsStore
+) -> None:
+    async def age(guild: int, number: int, days: int) -> None:
+        async with store._db.acquire() as conn:
+            await conn.execute(
+                "UPDATE mod_cases SET created_at = now() - make_interval(days => $3) "
+                "WHERE guild_id = $1 AND case_no = $2",
+                guild,
+                number,
+                days,
+            )
+
+    await settings_store.set_mod_retention(2, 30, by=1)  # guild 2 keeps cases 30 days
+    for guild in (1, 2):
+        await _case(cases, guild)  # case 1: 60 days old
+        await _case(cases, guild)  # case 2: 10 days old
+        await age(guild, 1, 60)
+        await age(guild, 2, 10)
+    old_ban = await _case(cases, 1, action="ban", expires_at=_later(86400 * 400))
+    await age(1, old_ban.case_no, 500)  # a long ban made long ago: still running, so kept
+    ended = await _case(cases, 1, action="ban", expires_at=_later(-86400 * 400))
+    await age(1, ended.case_no, 500)  # a ban that ended more than a year ago
+    expiring = await _case(
+        cases, 1, action="ban", expires_at=_later(-1), job_kind="mod_expire", job_run_at=_later(60)
+    )
+    await age(1, expiring.case_no, 400)  # ended just now: kept for the retention period after it
+
+    deleted = await cases.sweep(100)
+
+    assert deleted == 2  # guild 2's 60-day-old case and guild 1's long-ended ban
+    assert {c for c in range(1, 6) if await cases.get(1, c)} == {1, 2, 3, 5}
+    assert await cases.get(2, 1) is None and await cases.get(2, 2) is not None
+    assert await cases.sweep(100) == 0
+
+
+async def test_the_sweep_stops_at_its_limit_and_removes_the_jobs_of_what_it_deletes(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    for _ in range(3):
+        opened = await _case(
+            cases, expires_at=_later(-86400 * 800), job_kind="mod_expire", job_run_at=_later(60)
+        )
+    async with store._db.acquire() as conn:
+        await conn.execute("UPDATE mod_cases SET created_at = now() - interval '900 days'")
+    assert opened.job_id is not None
+
+    assert await cases.sweep(2) == 2
+    assert await cases.sweep(2) == 1
+    assert await _job(store, opened.job_id) is None
+    async with store._db.acquire() as conn:
+        left = await conn.fetchval("SELECT count(*) FROM scheduled_jobs WHERE kind = 'mod_expire'")
+    assert left == 0
+
+
+async def test_a_server_can_choose_how_long_it_keeps_cases(
+    settings_store: GuildSettingsStore,
+) -> None:
+    assert await settings_store.get(5) is None
+    await settings_store.set_mod_retention(5, 90, by=7)
+
+    row = await settings_store.get(5)
+    assert row is not None and row.mod_retention_days == 90
+    with pytest.raises(asyncpg.CheckViolationError):
+        await settings_store.set_mod_retention(5, 29, by=7)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await settings_store.set_mod_retention(5, 731, by=7)
+    assert (await settings_store.export_guild(5))["guild_settings"][0]["mod_retention_days"] == 90
+
+
+async def test_a_revoked_or_expired_case_is_kept_only_for_its_age_not_its_old_end_date(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    revoked = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    expired = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    running = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    await cases.set_status(1, revoked.case_no, "revoked")
+    await cases.set_status(1, expired.case_no, "expired")
+    async with store._db.acquire() as conn:
+        await conn.execute("UPDATE mod_cases SET created_at = now() - interval '400 days'")
+
+    assert await cases.sweep(10) == 2
+
+    assert await cases.get(1, running.case_no) is not None
+    assert (
+        await cases.get(1, revoked.case_no) is None and await cases.get(1, expired.case_no) is None
+    )
