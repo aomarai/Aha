@@ -419,7 +419,7 @@ Change a server setting.
 
 | Option | Required | Description |
 |--------|----------|-------------|
-| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; `mod-dm`; `mod-reasons`; `mod-log`; `mod-capture`. |
+| `setting` | yes | What to change. Choices: `log-channel`; `disable`; `enable`; `summaries`; `mod-retention`; `mod-dm`; `mod-reasons`; `mod-log`; `mod-capture`; `warn-expiry`; `escalation`. |
 | `value` | yes | A channel (or off), a command for disable/enable, on/off for summaries, on/off for mod-dm, mod-… |
 
 Usage: `/configure <setting> <value>`

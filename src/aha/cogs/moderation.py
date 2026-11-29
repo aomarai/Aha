@@ -32,13 +32,14 @@ from aha.durations import DurationError, parse_duration
 from aha.guildsettings_store import GuildSettings
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import Job
-from aha.modcasestore import PENDING_WINDOW, ModCaseStore
+from aha.modcasestore import PENDING_WINDOW, Case, ModCaseStore
 from aha.moderation import (
     BAN_MAX,
     DESTRUCTIVE,
     TIMEOUT_MAX,
     TIMEOUT_MIN,
     UNBAN_KIND,
+    Escalation,
     Outcome,
     Sanctions,
     clip_reason,
@@ -389,7 +390,8 @@ class Moderation(commands.Cog):
             await ctx.say(embeds.warning(text), view=view)
             return
         assert isinstance(ctx.author, discord.Member)
-        outcome = await Sanctions(cases).perform(
+        sanctions = Sanctions(cases)
+        outcome = await sanctions.perform(
             guild,
             ctx.author,
             target,
@@ -399,11 +401,61 @@ class Moderation(commands.Cog):
             now=utcnow(),
             duration=duration,
             dm_enabled=settings.mod_dm,
+            warn_expiry=timedelta(days=settings.warn_expiry_days),
         )
         audit.info(
             "Moderation action taken", extra={"event": "moderation.action", "moderation": action}
         )
         await ctx.say(summary(outcome, action, target.id, locale))
+        if (
+            outcome.escalation is not None
+            and outcome.case is not None
+            and isinstance(target, discord.Member)
+            and isinstance(ctx.author, discord.Member)
+        ):
+            await self._escalate(
+                ctx,
+                sanctions,
+                guild,
+                ctx.author,
+                target,
+                outcome.case,
+                outcome.escalation,
+                settings.mod_dm,
+            )
+
+    async def _escalate(
+        self,
+        ctx: Speaker,
+        sanctions: Sanctions,
+        guild: discord.Guild,
+        author: discord.Member,
+        target: discord.Member,
+        trigger: Case,
+        escalation: Escalation,
+        dm_enabled: bool,
+    ) -> None:
+        """A warning reached a threshold the server's admin set: act, as Aha, if allowed."""
+        outcome = await sanctions.escalate(
+            guild,
+            author,
+            ctx.permissions,
+            target,
+            trigger,
+            escalation,
+            locale=ctx.locale,
+            now=utcnow(),
+            dm_enabled=dm_enabled,
+        )
+        audit.info(
+            "Escalation ran",
+            extra={"event": "moderation.escalation", "moderation": escalation.rule.action},
+        )
+        # A skipped escalation recorded a note, not the action: say what actually happened.
+        shown = outcome.case.action if outcome.case is not None else escalation.rule.action
+        embed = summary(outcome, shown, target.id, ctx.locale)
+        embed.title = t("mod.escalation.title", ctx.locale, count=escalation.count)
+        await ctx.say(embed)
 
     async def _length(
         self,

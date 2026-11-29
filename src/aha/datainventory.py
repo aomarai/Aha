@@ -168,6 +168,17 @@ INVENTORY: dict[str, TableData] = {
         policy="rolling:1d",
         swept_by="retention_sweep",
     ),
+    "mod_escalation_rules": TableData(
+        user_column=None,
+        guild_column="guild_id",
+        retention=(
+            "the rules a server's admin set (at most five: how many active warnings make Aha "
+            "time out, kick or ban, and for how long); no personal data; kept until the admin "
+            "clears them, and deleted with the server's data"
+        ),
+        purpose="to act on warnings the way a server's admin chose",
+        policy="until-guild-departure+30d",
+    ),
     "mod_case_counters": TableData(
         user_column=None,
         guild_column="guild_id",

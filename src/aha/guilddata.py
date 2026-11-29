@@ -40,7 +40,7 @@ SCOPE_TABLES: dict[str, tuple[str, ...]] = {
     "music": ("voice_queue",),
     "shows": ("show_subscriptions",),
     "reminders": ("scheduled_jobs",),
-    "moderation": ("mod_cases", "mod_case_counters", "mod_pending"),
+    "moderation": ("mod_cases", "mod_case_counters", "mod_pending", "mod_escalation_rules"),
     "all": (
         "guild_settings",
         "events",
@@ -51,6 +51,7 @@ SCOPE_TABLES: dict[str, tuple[str, ...]] = {
         "mod_cases",
         "mod_case_counters",
         "mod_pending",
+        "mod_escalation_rules",
     ),
 }
 

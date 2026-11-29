@@ -37,6 +37,8 @@ class GuildSettings:
     mod_log_channel_id: int | None = None
     #: Whether bans, kicks and timeouts made in Discord's own interface become cases too.
     mod_capture: bool = True
+    #: Days a warning counts as active (7 to 365).
+    warn_expiry_days: int = 90
 
 
 class GuildSettingsStore:
@@ -50,7 +52,8 @@ class GuildSettingsStore:
         async with self._db.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT locale, disabled_commands, log_channel_id, summaries_enabled, "
-                "mod_retention_days, mod_dm, mod_require_reason, mod_log_channel_id, mod_capture "
+                "mod_retention_days, mod_dm, mod_require_reason, mod_log_channel_id, mod_capture, "
+                "warn_expiry_days "
                 "FROM guild_settings "
                 "WHERE guild_id = $1",
                 guild_id,
@@ -68,6 +71,7 @@ class GuildSettingsStore:
             mod_require_reason=row["mod_require_reason"],
             mod_log_channel_id=row["mod_log_channel_id"],
             mod_capture=row["mod_capture"],
+            warn_expiry_days=row["warn_expiry_days"],
         )
 
     async def set_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
@@ -101,6 +105,18 @@ class GuildSettingsStore:
                 "INSERT INTO guild_settings (guild_id, mod_retention_days, updated_by) "
                 "VALUES ($1, $2, $3) ON CONFLICT (guild_id) DO UPDATE "
                 "SET mod_retention_days = $2, updated_by = $3, updated_at = now()",
+                guild_id,
+                days,
+                by,
+            )
+
+    async def set_warn_expiry(self, guild_id: int, days: int, by: int) -> None:
+        """Set how many days a warning counts as active (7 to 365)."""
+        async with self._db.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO guild_settings (guild_id, warn_expiry_days, updated_by) "
+                "VALUES ($1, $2, $3) ON CONFLICT (guild_id) DO UPDATE "
+                "SET warn_expiry_days = $2, updated_by = $3, updated_at = now()",
                 guild_id,
                 days,
                 by,
@@ -180,7 +196,7 @@ class GuildSettingsStore:
             rows = await conn.fetch(
                 "SELECT guild_id, locale, disabled_commands, log_channel_id, summaries_enabled, "
                 "mod_retention_days, mod_dm, mod_require_reason, mod_log_channel_id, mod_capture, "
-                "updated_at, updated_by "
+                "warn_expiry_days, updated_at, updated_by "
                 "FROM guild_settings "
                 "WHERE guild_id = $1",
                 guild_id,

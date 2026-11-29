@@ -209,6 +209,7 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "mod_cases",
         "mod_case_counters",
         "mod_pending",
+        "mod_escalation_rules",
     } == GUILD_TABLES
 
 

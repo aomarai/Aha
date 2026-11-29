@@ -22,7 +22,7 @@ from aha.cogs.moderation import (
 from aha.cogs.moderation import setup as moderation_setup
 from aha.guildsettings_store import GuildSettings
 from aha.jobstore import Job
-from aha.modcasestore import Pending
+from aha.modcasestore import EscalationRule, Pending
 from aha.moderation import UNBAN_KIND, Outcome
 from tests.helpers import Named, StubContext, StubInteraction, as_context, as_interaction
 from tests.modfakes import FakeCases, FakeGuild, FakeMember, FakeUser, make_case
@@ -1229,3 +1229,157 @@ def test_an_interaction_speaker_answers_privately_with_or_without_buttons(world:
     assert second[2]["ephemeral"] is True and isinstance(second[2]["view"], discord.ui.View)
     assert second[2]["embed"].description == "b"
     assert first[2]["allowed_mentions"].users is False
+
+
+# ------------------------------------------------------- warnings and escalation (#235)
+
+
+def test_a_warning_counts_for_the_days_the_server_chose(world: Any) -> None:
+    world.bot.guild_settings = FakeSettingsCache(GuildSettings(11, warn_expiry_days=30))
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", FakeMember(50, log=world.log), "x")
+
+    assert world.cases.opened[0]["expires_at"] == datetime.fromtimestamp(NOW, UTC) + timedelta(
+        days=30
+    )
+
+
+def test_a_warning_that_reaches_a_threshold_is_followed_by_aha_acting(world: Any) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    target = FakeMember(50, position=1, log=world.log)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", target, "third time")
+
+    warned, escalated = ctx.replies
+    assert warned[1]["embed"].description == "Case #1: Warned <@50>. (They were told.)"
+    embed = escalated[1]["embed"]
+    assert embed.title == "Escalation after 3 active warnings"
+    assert embed.description == "Case #2: Kicked <@50>. (They were told.)"
+    assert escalated[1]["ephemeral"] is True
+    ((name, (kicked,), kwargs),) = world.guild.calls
+    assert (name, kicked, kwargs["reason"]) == (
+        "kick",
+        target,
+        "Aha (99): Escalation after case #1: 3 active warnings",
+    )
+    assert world.cases.opened[1]["source"] == "escalation"
+
+
+def test_a_warning_below_a_threshold_is_just_a_warning(world: Any) -> None:
+    world.cases.warn_count = 2
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", FakeMember(50, log=world.log), "x")
+
+    assert len(ctx.replies) == 1 and world.guild.calls == []
+
+
+def test_a_moderator_who_may_only_warn_cannot_get_someone_banned_by_warning_them(
+    world: Any,
+) -> None:
+    world.cases.warn_count = 5
+    world.cases.warn_rule = EscalationRule(5, "ban", None)
+    ctx = ctx_for(world, permissions=discord.Permissions(moderate_members=True))
+
+    run(world, ctx, "warn", FakeMember(50, position=1, log=world.log), "x")
+
+    warned, skipped = ctx.replies
+    assert warned[1]["embed"].description.startswith("Case #1: Warned")
+    assert skipped[1]["embed"].title == "Escalation after 5 active warnings"
+    assert skipped[1]["embed"].description == (
+        "Case #2: Added a staff note about <@50>.\nThe warning reached an escalation threshold, "
+        "but the moderator who issued it could not do that themselves, so nothing was done. A "
+        "staff note in the mod log says why."
+    )
+    assert world.guild.calls == []
+    assert world.cases.opened[1]["action"] == "note"
+
+
+def test_escalation_speaks_the_moderators_language_and_honours_the_dm_setting(world: Any) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    world.bot.guild_settings = FakeSettingsCache(GuildSettings(11, mod_dm=False))
+    target = FakeMember(50, position=1, log=world.log)
+    ctx = german_ctx(world)
+
+    run(world, ctx, "warn", target, "x")
+
+    assert ctx.replies[1][1]["embed"].title == "Eskalation nach 3 aktiven Verwarnungen"
+    assert target.sent == []
+    assert ctx.replies[1][1]["embed"].description.endswith(
+        "(Die Person wurde nicht benachrichtigt: Der Server hat das abgeschaltet.)"
+    )
+
+
+def test_the_menu_warning_escalates_through_the_same_flow(world: Any) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "timeout", 3600)
+    target = FakeMember(50, position=1, log=world.log)
+    interaction = FormInteraction(world, done=True)
+    interaction.locale = None
+    speaker = InteractionSpeaker(as_interaction(interaction))
+    cog = Moderation(cast("Any", world.bot))
+
+    asyncio.run(cog.run_action(speaker, "warn", target, "x"))
+
+    assert target.timeouts == [
+        (timedelta(hours=1), {"reason": "Aha (99): Escalation after case #1: 3 active warnings"})
+    ]
+    assert [m[2]["embed"].title for m in interaction.sent][
+        -1
+    ] == "Escalation after 3 active warnings"
+
+
+def test_an_escalation_that_could_not_be_recorded_still_says_what_was_done(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    target = FakeMember(50, position=1, log=world.log)
+    original = world.cases.open_case
+
+    async def failing(guild_id: int, action: str, **kwargs: Any) -> Any:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(world.cases, "open_case", failing)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", target, "x")
+
+    assert original is not failing
+    embed = ctx.replies[1][1]["embed"]
+    assert embed.description == (
+        "Kicked <@50>. (They were told.)\nThe action went through, but the case could not be "
+        "recorded. It is still in effect in Discord."
+    )
+    assert world.guild.calls[0][0] == "kick"
+
+
+def test_an_escalation_is_audited_with_its_action(
+    world: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "timeout", 3600)
+    target = FakeMember(50, position=1, log=world.log)
+
+    with caplog.at_level("INFO", logger="aha.audit"):
+        run(world, ctx_for(world), "warn", target, "x")
+
+    records = [r for r in caplog.records if r.message == "Escalation ran"]
+    assert [(r.__dict__["event"], r.__dict__["moderation"]) for r in records] == [
+        ("moderation.escalation", "timeout")
+    ]
+
+
+def test_a_warning_of_someone_who_is_not_a_member_never_escalates(world: Any) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    ctx = ctx_for(world)
+
+    cog = Moderation(cast("Any", world.bot))
+    asyncio.run(cog.run_action(CtxSpeaker(as_context(ctx)), "warn", FakeUser(50), "x"))
+
+    assert len(ctx.replies) == 1 and world.guild.calls == []

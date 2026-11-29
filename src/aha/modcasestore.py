@@ -23,12 +23,15 @@ from aha.db import Database
 __all__ = [
     "ACTIONS",
     "DEFAULT_RETENTION_DAYS",
+    "ESCALATION_ACTIONS",
     "LOG_KIND",
+    "MAX_RULES",
     "PENDING_WINDOW",
     "REASON_LIMIT",
     "SOURCES",
     "STATUSES",
     "Case",
+    "EscalationRule",
     "ModCaseStore",
     "Pending",
 ]
@@ -65,6 +68,12 @@ LOG_KIND = "mod_log_post"
 #: How long a confirmation waits for its button.
 PENDING_WINDOW = timedelta(minutes=2)
 
+#: The warnings of one member that still count: ``$1`` is the server, ``$2`` the member.
+_ACTIVE_WARNING = (
+    "guild_id = $1 AND target_id = $2 AND action = 'warn' AND status = 'active' "
+    "AND (expires_at IS NULL OR expires_at > now())"
+)
+
 _COLUMNS = (
     "guild_id, case_no, action, target_id, moderator_id, reason, duration_s, expires_at, status, "
     "source, channel_id, audit_entry_id, log_message_id, job_id, created_at"
@@ -90,6 +99,21 @@ class Case:
     log_message_id: int | None
     job_id: int | None
     created_at: datetime
+
+
+#: What an escalation rule may do, and how many rules a server may have.
+ESCALATION_ACTIONS = ("timeout", "kick", "ban")
+MAX_RULES = 5
+
+
+@dataclass(frozen=True, slots=True)
+class EscalationRule:
+    """When a member reaches ``threshold`` active warnings, Aha does ``action`` to them."""
+
+    threshold: int
+    action: str
+    #: Seconds a timeout or temporary ban lasts; ``None`` for a kick or a permanent ban.
+    duration_s: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,33 +203,9 @@ class ModCaseStore:
         close_bans: bool,
     ) -> Case | None:
         async with self._db.acquire() as conn, conn.transaction():
-            if audit_entry_id is not None:
-                seen = await conn.fetchval(
-                    "SELECT 1 FROM mod_cases WHERE guild_id = $1 AND audit_entry_id = $2",
-                    guild_id,
-                    audit_entry_id,
-                )
-                if seen:
-                    return None
-            if close_bans and target_id is not None:
-                # Same transaction as the insert: a new ban or an unban supersedes the earlier
-                # ban cases, so a stale temporary-ban job can never lift what came after it.
-                await _revoke_bans(conn, guild_id, target_id)
-            number = int(
-                await conn.fetchval(
-                    "INSERT INTO mod_case_counters (guild_id, last_case) VALUES ($1, 1) "
-                    "ON CONFLICT (guild_id) DO UPDATE "
-                    "SET last_case = mod_case_counters.last_case + 1 RETURNING last_case",
-                    guild_id,
-                )
-            )
-            row = await conn.fetchrow(
-                "INSERT INTO mod_cases (guild_id, case_no, action, target_id, moderator_id, "
-                "reason, duration_s, expires_at, source, channel_id, audit_entry_id) "
-                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "
-                f"ON CONFLICT DO NOTHING RETURNING {_COLUMNS}",
+            return await self._insert(
+                conn,
                 guild_id,
-                number,
                 action,
                 target_id,
                 moderator_id,
@@ -215,38 +215,183 @@ class ModCaseStore:
                 source,
                 channel_id,
                 audit_entry_id,
+                job_kind,
+                job_run_at,
+                job_user_id,
+                close_bans,
             )
-            if row is None:  # lost a race on the audit entry: roll the counter back too
-                raise _DuplicateError
-            if job_kind is not None and job_run_at is not None:
-                job_id = await conn.fetchval(
-                    "INSERT INTO scheduled_jobs (kind, run_at, guild_id, user_id, payload) "
-                    "VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id",
-                    job_kind,
-                    job_run_at,
-                    guild_id,
-                    job_user_id,
-                    json.dumps({"case_no": number}),
-                )
-                row = await conn.fetchrow(
-                    f"UPDATE mod_cases SET job_id = $3 WHERE guild_id = $1 AND case_no = $2 "
-                    f"RETURNING {_COLUMNS}",
-                    guild_id,
-                    number,
-                    job_id,
-                )
-            # The mod-log post is a job created in the same transaction, so a recorded case is
-            # never missing from the log, and only when the server has a mod-log channel.
-            await conn.execute(
-                "INSERT INTO scheduled_jobs (kind, run_at, guild_id, payload) "
-                "SELECT $3, now(), $1, $2::jsonb WHERE EXISTS ("
-                "SELECT 1 FROM guild_settings "
-                "WHERE guild_id = $1 AND mod_log_channel_id IS NOT NULL)",
+
+    async def _insert(
+        self,
+        conn: Any,
+        guild_id: int,
+        action: str,
+        target_id: int | None,
+        moderator_id: int | None,
+        reason: str,
+        duration_s: int | None,
+        expires_at: datetime | None,
+        source: str,
+        channel_id: int | None,
+        audit_entry_id: int | None,
+        job_kind: str | None,
+        job_run_at: datetime | None,
+        job_user_id: int | None,
+        close_bans: bool,
+    ) -> Case | None:
+        if audit_entry_id is not None:
+            seen = await conn.fetchval(
+                "SELECT 1 FROM mod_cases WHERE guild_id = $1 AND audit_entry_id = $2",
                 guild_id,
-                json.dumps({"case_no": number}),
-                LOG_KIND,
+                audit_entry_id,
             )
+            if seen:
+                return None
+        if close_bans and target_id is not None:
+            # Same transaction as the insert: a new ban or an unban supersedes the earlier
+            # ban cases, so a stale temporary-ban job can never lift what came after it.
+            await _revoke_bans(conn, guild_id, target_id)
+        number = int(
+            await conn.fetchval(
+                "INSERT INTO mod_case_counters (guild_id, last_case) VALUES ($1, 1) "
+                "ON CONFLICT (guild_id) DO UPDATE "
+                "SET last_case = mod_case_counters.last_case + 1 RETURNING last_case",
+                guild_id,
+            )
+        )
+        row = await conn.fetchrow(
+            "INSERT INTO mod_cases (guild_id, case_no, action, target_id, moderator_id, "
+            "reason, duration_s, expires_at, source, channel_id, audit_entry_id) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) "
+            f"ON CONFLICT DO NOTHING RETURNING {_COLUMNS}",
+            guild_id,
+            number,
+            action,
+            target_id,
+            moderator_id,
+            reason,
+            duration_s,
+            expires_at,
+            source,
+            channel_id,
+            audit_entry_id,
+        )
+        if row is None:  # lost a race on the audit entry: roll the counter back too
+            raise _DuplicateError
+        if job_kind is not None and job_run_at is not None:
+            job_id = await conn.fetchval(
+                "INSERT INTO scheduled_jobs (kind, run_at, guild_id, user_id, payload) "
+                "VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id",
+                job_kind,
+                job_run_at,
+                guild_id,
+                job_user_id,
+                json.dumps({"case_no": number}),
+            )
+            row = await conn.fetchrow(
+                f"UPDATE mod_cases SET job_id = $3 WHERE guild_id = $1 AND case_no = $2 "
+                f"RETURNING {_COLUMNS}",
+                guild_id,
+                number,
+                job_id,
+            )
+        # The mod-log post is a job created in the same transaction, so a recorded case is
+        # never missing from the log, and only when the server has a mod-log channel.
+        await conn.execute(
+            "INSERT INTO scheduled_jobs (kind, run_at, guild_id, payload) "
+            "SELECT $3, now(), $1, $2::jsonb WHERE EXISTS ("
+            "SELECT 1 FROM guild_settings "
+            "WHERE guild_id = $1 AND mod_log_channel_id IS NOT NULL)",
+            guild_id,
+            json.dumps({"case_no": number}),
+            LOG_KIND,
+        )
         return _case(row)
+
+    async def open_warning(
+        self,
+        guild_id: int,
+        target_id: int,
+        moderator_id: int | None,
+        reason: str,
+        expires_at: datetime | None,
+    ) -> tuple[Case, int, EscalationRule | None]:
+        """Record a warning and, in the same transaction, how many active warnings that makes.
+
+        Returns the case, the member's active-warning count and the escalation rule whose threshold
+        the count *just reached* (``None`` when none). The member's warnings are serialised by an
+        advisory lock, so two moderators warning at once see different counts and exactly one of
+        them reaches a threshold: a crossing fires once.
+        """
+        async with self._db.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                f"mod-escalate:{guild_id}:{target_id}",
+            )
+            case = await self._insert(
+                conn,
+                guild_id,
+                "warn",
+                target_id,
+                moderator_id,
+                reason,
+                None,
+                expires_at,
+                "command",
+                None,
+                None,
+                None,
+                None,
+                None,
+                False,
+            )
+            assert case is not None  # no audit entry id, so it cannot be a repeat
+            count = int(
+                await conn.fetchval(
+                    f"SELECT count(*) FROM mod_cases WHERE {_ACTIVE_WARNING}",
+                    guild_id,
+                    target_id,
+                )
+            )
+            row = await conn.fetchrow(
+                "SELECT threshold, action, duration_s FROM mod_escalation_rules "
+                "WHERE guild_id = $1 AND threshold = $2",
+                guild_id,
+                count,
+            )
+        return case, count, None if row is None else EscalationRule(**dict(row))
+
+    async def active_warnings(self, guild_id: int, target_id: int) -> int:
+        """How many warnings of a member still count: active and not past their end."""
+        async with self._db.acquire() as conn:
+            value = await conn.fetchval(
+                f"SELECT count(*) FROM mod_cases WHERE {_ACTIVE_WARNING}", guild_id, target_id
+            )
+        return int(value)
+
+    async def get_escalation(self, guild_id: int) -> list[EscalationRule]:
+        """A server's escalation rules, lowest threshold first (none means escalation is off)."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT threshold, action, duration_s FROM mod_escalation_rules "
+                "WHERE guild_id = $1 ORDER BY threshold",
+                guild_id,
+            )
+        return [EscalationRule(**dict(row)) for row in rows]
+
+    async def set_escalation(self, guild_id: int, rules: list[EscalationRule]) -> None:
+        """Replace a server's escalation rules (an empty list switches escalation off)."""
+        async with self._db.acquire() as conn, conn.transaction():
+            await conn.execute("DELETE FROM mod_escalation_rules WHERE guild_id = $1", guild_id)
+            for rule in rules:
+                await conn.execute(
+                    "INSERT INTO mod_escalation_rules (guild_id, threshold, action, duration_s) "
+                    "VALUES ($1, $2, $3, $4)",
+                    guild_id,
+                    rule.threshold,
+                    rule.action,
+                    rule.duration_s,
+                )
 
     async def get(self, guild_id: int, case_no: int) -> Case | None:
         """One case, or ``None``."""
@@ -507,6 +652,7 @@ class ModCaseStore:
             await _delete_jobs(conn, [row["job_id"] for row in rows])
             await conn.execute("DELETE FROM mod_case_counters WHERE guild_id = $1", guild_id)
             await conn.execute("DELETE FROM mod_pending WHERE guild_id = $1", guild_id)
+            await conn.execute("DELETE FROM mod_escalation_rules WHERE guild_id = $1", guild_id)
         return len(rows)
 
     async def count_guild(self, guild_id: int) -> dict[str, int]:
@@ -521,10 +667,14 @@ class ModCaseStore:
             waiting = await conn.fetchval(
                 "SELECT count(*) FROM mod_pending WHERE guild_id = $1", guild_id
             )
+            rules = await conn.fetchval(
+                "SELECT count(*) FROM mod_escalation_rules WHERE guild_id = $1", guild_id
+            )
         return {
             "mod_cases": int(cases),
             "mod_case_counters": int(counters),
             "mod_pending": int(waiting),
+            "mod_escalation_rules": int(rules),
         }
 
     async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
@@ -541,10 +691,16 @@ class ModCaseStore:
                 "expires_at FROM mod_pending WHERE guild_id = $1 ORDER BY expires_at",
                 guild_id,
             )
+            rules = await conn.fetch(
+                "SELECT guild_id, threshold, action, duration_s FROM mod_escalation_rules "
+                "WHERE guild_id = $1 ORDER BY threshold",
+                guild_id,
+            )
         return {
             "mod_cases": [dict(row) for row in cases],
             "mod_case_counters": [dict(row) for row in counters],
             "mod_pending": [dict(row) for row in waiting],
+            "mod_escalation_rules": [dict(row) for row in rules],
         }
 
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
@@ -588,6 +744,14 @@ class ModCaseStore:
         A revoked or expired case no longer has a running sanction, so only its age counts.
         """
         async with self._db.acquire() as conn, conn.transaction():
+            # First let warnings that ran out stop counting as active in lists (the count itself
+            # already ignores them); they stay in the history until retention deletes them.
+            await conn.execute(
+                "UPDATE mod_cases SET status = 'expired' WHERE (guild_id, case_no) IN ("
+                "SELECT guild_id, case_no FROM mod_cases WHERE action = 'warn' "
+                "AND status = 'active' AND expires_at <= now() LIMIT $1)",
+                limit,
+            )
             rows = await conn.fetch(
                 "DELETE FROM mod_cases WHERE (guild_id, case_no) IN ("
                 "SELECT c.guild_id, c.case_no FROM mod_cases c "

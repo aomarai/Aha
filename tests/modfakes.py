@@ -207,6 +207,12 @@ class FakeCases:
         self.opened: list[dict[str, Any]] = []
         self.fail_open: BaseException | None = None
         self.audit_seen: set[int] = set()
+        self.warn_count = 1
+        self.rules: list[Any] = []
+        self.rules_set: list[list[Any]] = []
+        self.rules_asked: list[int] = []
+        self.rules_guild: list[int] = []
+        self.warn_rule: Any = None
         self.logged: list[tuple[int, int, int]] = []
         self.revoked: list[tuple[int, int]] = []
         self.cases: dict[tuple[int, int], Case] = {}
@@ -270,6 +276,39 @@ class FakeCases:
 
     async def set_log_message(self, guild_id: int, case_no: int, message_id: int) -> None:
         self.logged.append((guild_id, case_no, message_id))
+
+    async def open_warning(
+        self,
+        guild_id: int,
+        target_id: int,
+        moderator_id: int | None,
+        reason: str,
+        expires_at: datetime | None,
+    ) -> tuple[Case, int, Any]:
+        self.log.append("case")
+        if self.fail_open is not None:
+            raise self.fail_open
+        self.opened.append(
+            {
+                "guild_id": guild_id,
+                "action": "warn",
+                "target_id": target_id,
+                "moderator_id": moderator_id,
+                "reason": reason,
+                "expires_at": expires_at,
+            }
+        )
+        case = make_case(guild_id, len(self.opened), action="warn", target_id=target_id)
+        return case, self.warn_count, self.warn_rule
+
+    async def get_escalation(self, guild_id: int) -> list[Any]:
+        self.rules_asked.append(guild_id)
+        return list(self.rules)
+
+    async def set_escalation(self, guild_id: int, rules: list[Any]) -> None:
+        self.rules_guild.append(guild_id)
+        self.rules_set.append(rules)
+        self.rules = rules
 
     async def revoke_bans(self, guild_id: int, user_id: int) -> int:
         self.log.append("revoke")
