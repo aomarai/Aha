@@ -17,7 +17,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Any
+from typing import Any, Protocol
 
 import discord
 from discord import app_commands
@@ -44,10 +44,17 @@ from aha.moderation import (
     clip_reason,
     party_of,
 )
-from aha.replies import reply
+from aha.replies import reply, respond
 from aha.textutil import plain
 
-__all__ = ["ConfirmButton", "Moderation", "setup"]
+__all__ = [
+    "ConfirmButton",
+    "CtxSpeaker",
+    "InteractionSpeaker",
+    "Moderation",
+    "Speaker",
+    "setup",
+]
 
 log = logging.getLogger(__name__)
 audit = logging.getLogger("aha.audit")
@@ -247,6 +254,62 @@ def check(
     return result if isinstance(result, modperms.Refused) else None
 
 
+class Speaker(Protocol):
+    """Who is asking, and how to answer them privately: a command, or a modal being submitted."""
+
+    guild: discord.Guild | None
+    author: discord.User | discord.Member
+    permissions: discord.Permissions
+    locale: str
+
+    async def defer(self) -> None:
+        """Acknowledge at once (REST calls can outlast Discord's three seconds)."""
+
+    async def say(self, embed: discord.Embed, *, view: discord.ui.View | None = None) -> None:
+        """Answer privately."""
+
+
+class CtxSpeaker:
+    """A slash or text command."""
+
+    def __init__(self, ctx: commands.Context[commands.Bot]) -> None:
+        self._ctx = ctx
+        self.guild = ctx.guild
+        self.author = ctx.author
+        self.permissions = ctx.permissions
+        self.locale = locale_of(ctx)
+
+    async def defer(self) -> None:
+        await self._ctx.defer(ephemeral=True)
+
+    async def say(self, embed: discord.Embed, *, view: discord.ui.View | None = None) -> None:
+        if view is None:
+            await reply(self._ctx, embed=embed, ephemeral=True)
+        else:
+            await reply(self._ctx, embed=embed, view=view, ephemeral=True)
+
+
+class InteractionSpeaker:
+    """A modal or menu interaction (a user context menu, a submitted form)."""
+
+    def __init__(self, interaction: discord.Interaction[Any]) -> None:
+        self._interaction = interaction
+        self.guild = interaction.guild
+        self.author = interaction.user
+        self.permissions = interaction.permissions
+        self.locale = locale_of(interaction)
+
+    async def defer(self) -> None:
+        if not self._interaction.response.is_done():  # a form may already have answered
+            await self._interaction.response.defer(ephemeral=True, thinking=True)
+
+    async def say(self, embed: discord.Embed, *, view: discord.ui.View | None = None) -> None:
+        if view is None:
+            await respond(self._interaction, embed=embed, ephemeral=True)
+        else:
+            await respond(self._interaction, embed=embed, view=view, ephemeral=True)
+
+
 class Moderation(commands.Cog):
     """Warn, time out, kick, ban, softban and unban."""
 
@@ -258,7 +321,7 @@ class Moderation(commands.Cog):
 
     async def _begin(
         self,
-        ctx: commands.Context[commands.Bot],
+        ctx: Speaker,
         action: str,
         target: discord.abc.Snowflake,
         reason: str,
@@ -268,15 +331,15 @@ class Moderation(commands.Cog):
         A prefix command resolves a ``User`` even for a member, so a member is fetched here (the
         slash command already delivers one) and the role rules see the real roles.
         """
-        locale = locale_of(ctx)
-        await ctx.defer(ephemeral=True)
+        locale = ctx.locale
+        await ctx.defer()
         guild = ctx.guild
         if self.bot.db is None or guild is None or not isinstance(ctx.author, discord.Member):
-            await reply(ctx, embed=embeds.info(t("mod.unavailable", locale)), ephemeral=True)
+            await ctx.say(embeds.info(t("mod.unavailable", locale)))
             return None
         settings = await settings_of(self.bot, guild.id)
         if action in DESTRUCTIVE and settings.mod_require_reason and not reason:
-            await reply(ctx, embed=embeds.error(t("mod.reason_required", locale)), ephemeral=True)
+            await ctx.say(embeds.error(t("mod.reason_required", locale)))
             return None
         if isinstance(target, discord.User):
             with contextlib.suppress(discord.NotFound):
@@ -284,13 +347,13 @@ class Moderation(commands.Cog):
         refused = check(guild, ctx.author, ctx.permissions, action, target)
         if refused is not None:
             message = t(refused.key, locale, permission=refused.detail)
-            await reply(ctx, embed=embeds.error(message), ephemeral=True)
+            await ctx.say(embeds.error(message))
             return None
         return settings, target, guild, self.bot.db
 
-    async def _run(
+    async def run_action(
         self,
-        ctx: commands.Context[commands.Bot],
+        ctx: Speaker,
         action: str,
         target: discord.abc.Snowflake,
         reason: str,
@@ -304,7 +367,7 @@ class Moderation(commands.Cog):
         if begun is None:
             return
         settings, target, guild, database = begun
-        locale = locale_of(ctx)
+        locale = ctx.locale
         cases = ModCaseStore(database)
         if action in DESTRUCTIVE:
             nonce = await cases.create_pending(
@@ -323,7 +386,7 @@ class Moderation(commands.Cog):
             text = t(f"mod.confirm.{action}", locale, target=f"<@{target.id}>")
             if reason:
                 text += "\n" + t("mod.dm.reason", locale, reason=plain(reason))
-            await reply(ctx, embed=embeds.warning(text), view=view, ephemeral=True)
+            await ctx.say(embeds.warning(text), view=view)
             return
         assert isinstance(ctx.author, discord.Member)
         outcome = await Sanctions(cases).perform(
@@ -340,11 +403,11 @@ class Moderation(commands.Cog):
         audit.info(
             "Moderation action taken", extra={"event": "moderation.action", "moderation": action}
         )
-        await reply(ctx, embed=summary(outcome, action, target.id, locale), ephemeral=True)
+        await ctx.say(summary(outcome, action, target.id, locale))
 
     async def _length(
         self,
-        ctx: commands.Context[commands.Bot],
+        ctx: Speaker,
         text: str,
         low: timedelta,
         high: timedelta,
@@ -354,11 +417,11 @@ class Moderation(commands.Cog):
         if length is None:
             message = t(
                 "mod.bad_duration",
-                locale_of(ctx),
+                ctx.locale,
                 low=int(low.total_seconds()) // 60,
                 high=int(high.total_seconds()) // 86400,
             )
-            await reply(ctx, embed=embeds.error(message), ephemeral=True)
+            await ctx.say(embeds.error(message))
         return length
 
     # -- commands -----------------------------------------------------------------------------
@@ -377,7 +440,7 @@ class Moderation(commands.Cog):
         self, ctx: commands.Context[commands.Bot], member: discord.Member, reason: str = ""
     ) -> None:
         """Only a record and, unless the server turned it off, a message to the member."""
-        await self._run(ctx, "warn", member, reason)
+        await self.run_action(CtxSpeaker(ctx), "warn", member, reason)
 
     @hybrid_command(
         name="timeout",
@@ -399,9 +462,9 @@ class Moderation(commands.Cog):
         reason: str = "",
     ) -> None:
         """Sets Discord's own timeout; a repeat moves the end and opens a new case."""
-        length = await self._length(ctx, duration, TIMEOUT_MIN, TIMEOUT_MAX)
+        length = await self._length(CtxSpeaker(ctx), duration, TIMEOUT_MIN, TIMEOUT_MAX)
         if length is not None:
-            await self._run(ctx, "timeout", member, reason, duration=length)
+            await self.run_action(CtxSpeaker(ctx), "timeout", member, reason, duration=length)
 
     @hybrid_command(
         name="untimeout",
@@ -415,7 +478,7 @@ class Moderation(commands.Cog):
         self, ctx: commands.Context[commands.Bot], member: discord.Member, reason: str = ""
     ) -> None:
         """Clears ``communication_disabled_until``."""
-        await self._run(ctx, "untimeout", member, reason)
+        await self.run_action(CtxSpeaker(ctx), "untimeout", member, reason)
 
     @hybrid_command(
         name="kick",
@@ -431,7 +494,7 @@ class Moderation(commands.Cog):
         self, ctx: commands.Context[commands.Bot], member: discord.Member, reason: str = ""
     ) -> None:
         """Asks for confirmation first."""
-        await self._run(ctx, "kick", member, reason)
+        await self.run_action(CtxSpeaker(ctx), "kick", member, reason)
 
     @hybrid_command(
         name="ban",
@@ -457,11 +520,16 @@ class Moderation(commands.Cog):
         """Asks for confirmation first. With a duration, a scheduled job lifts it."""
         length = None
         if duration:
-            length = await self._length(ctx, duration, TIMEOUT_MIN, BAN_MAX)
+            length = await self._length(CtxSpeaker(ctx), duration, TIMEOUT_MIN, BAN_MAX)
             if length is None:
                 return
-        await self._run(
-            ctx, "ban", user, reason, duration=length, delete_seconds=delete_messages * 86400
+        await self.run_action(
+            CtxSpeaker(ctx),
+            "ban",
+            user,
+            reason,
+            duration=length,
+            delete_seconds=delete_messages * 86400,
         )
 
     @hybrid_command(
@@ -484,7 +552,9 @@ class Moderation(commands.Cog):
         delete_messages: app_commands.Range[int, 1, 7] = 1,
     ) -> None:
         """Asks for confirmation first."""
-        await self._run(ctx, "softban", member, reason, delete_seconds=delete_messages * 86400)
+        await self.run_action(
+            CtxSpeaker(ctx), "softban", member, reason, delete_seconds=delete_messages * 86400
+        )
 
     @hybrid_command(
         name="unban",
@@ -500,7 +570,7 @@ class Moderation(commands.Cog):
         if not (text.isascii() and text.isdecimal() and 0 < len(text) <= 20 and int(text) > 0):
             await reply(ctx, embed=embeds.error(t("mod.bad_user", locale_of(ctx))), ephemeral=True)
             return
-        await self._run(ctx, "unban", discord.Object(int(text)), reason)
+        await self.run_action(CtxSpeaker(ctx), "unban", discord.Object(int(text)), reason)
 
     @unban.autocomplete("user")
     async def unban_autocomplete(

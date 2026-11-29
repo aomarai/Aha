@@ -259,19 +259,61 @@ class ModCaseStore:
         return None if row is None else _case(row)
 
     async def list_for_target(
-        self, guild_id: int, target_id: int, limit: int, before: int | None = None
+        self,
+        guild_id: int,
+        target_id: int,
+        limit: int,
+        before: int | None = None,
+        *,
+        action: str | None = None,
+        include_revoked: bool = True,
     ) -> list[Case]:
-        """A member's cases, newest first; ``before`` is the case number to continue after."""
+        """A member's cases, newest first; ``before`` is the case number to continue after.
+
+        ``action`` keeps one kind of case; ``include_revoked=False`` leaves out revoked ones.
+        """
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
                 f"SELECT {_COLUMNS} FROM mod_cases WHERE guild_id = $1 AND target_id = $2 "
-                "AND ($3::integer IS NULL OR case_no < $3) ORDER BY case_no DESC LIMIT $4",
+                "AND ($3::integer IS NULL OR case_no < $3) "
+                "AND ($5::text IS NULL OR action = $5) "
+                "AND ($6 OR status <> 'revoked') ORDER BY case_no DESC LIMIT $4",
                 guild_id,
                 target_id,
                 before,
                 limit,
+                action,
+                include_revoked,
             )
         return [_case(row) for row in rows]
+
+    async def summary_for_target(self, guild_id: int, target_id: int) -> dict[str, tuple[int, int]]:
+        """``{action: (how many, how many still active)}`` for a member's cases."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT action, count(*) AS total, count(*) FILTER (WHERE status = 'active') "
+                "AS active FROM mod_cases WHERE guild_id = $1 AND target_id = $2 GROUP BY action",
+                guild_id,
+                target_id,
+            )
+        return {row["action"]: (row["total"], row["active"]) for row in rows}
+
+    async def revoke_case(self, guild_id: int, case_no: int) -> Case | None:
+        """Mark a case revoked and drop its end job; the case, or ``None`` if there is none."""
+        async with self._db.acquire() as conn, conn.transaction():
+            old = await conn.fetchval(
+                "SELECT job_id FROM mod_cases WHERE guild_id = $1 AND case_no = $2 FOR UPDATE",
+                guild_id,
+                case_no,
+            )
+            row = await conn.fetchrow(
+                "UPDATE mod_cases SET status = 'revoked', job_id = NULL "
+                f"WHERE guild_id = $1 AND case_no = $2 RETURNING {_COLUMNS}",
+                guild_id,
+                case_no,
+            )
+            await _delete_jobs(conn, [old])
+        return None if row is None else _case(row)
 
     async def edit_reason(self, guild_id: int, case_no: int, reason: str) -> Case | None:
         """Change a case's reason (never its moderator); ``None`` when there is no such case."""

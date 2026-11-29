@@ -236,3 +236,14 @@ def test_a_plain_link_has_no_server() -> None:
 
 def test_permission_labels() -> None:
     assert modperms.permission_label("moderate_members") == "Moderate Members"
+
+
+def test_every_moderation_permission_makes_a_moderator_and_nothing_else_does() -> None:
+    for name in modperms.MODERATOR_PERMISSIONS:
+        assert modperms.is_moderator(discord.Permissions(**{name: True})), name
+    assert frozenset(ACTION_PERMISSION.values()) == modperms.MODERATOR_PERMISSIONS
+    assert not modperms.is_moderator(discord.Permissions.none())
+    assert not modperms.is_moderator(
+        discord.Permissions(send_messages=True, manage_guild=True, view_audit_log=True)
+    )
+    assert modperms.is_moderator(discord.Permissions(administrator=True)) is True

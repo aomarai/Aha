@@ -108,6 +108,12 @@ List your reminders.
 
 *cooldown: 1 per 5 s per user.*
 
+### `/serverinfo`
+
+Show facts about this server.
+
+*servers only.*
+
 ### `/unremind`
 
 Cancel one of your reminders.
@@ -143,6 +149,18 @@ Show a preview of a web page.
 Usage: `/url <link>`
 
 *cooldown: 1 per 15 s per user.*
+
+### `/userinfo`
+
+Show what Discord tells Aha about a member.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who to look at. |
+
+Usage: `/userinfo <member>`
+
+*servers only.*
 
 ### `/watch`
 
@@ -337,6 +355,58 @@ Usage: `/ban <user> [reason] [duration] [delete_messages]`
 
 *servers only; needs: Ban Members.*
 
+### `/case`
+
+Show one moderation case.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `number` | yes | The case number. |
+
+Usage: `/case <number>`
+
+*servers only; needs: Moderate Members.*
+
+### `/casereason`
+
+Change the reason of a case (and its mod-log post).
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `number` | yes | The case number. |
+| `text` | yes | The new reason. |
+
+Usage: `/casereason <number> <text>`
+
+*servers only; needs: Moderate Members.*
+
+### `/caserevoke`
+
+Revoke a case; for a timeout or ban this also lifts it.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `number` | yes | The case number. |
+| `reason` | no | Why. |
+
+Usage: `/caserevoke <number> [reason]`
+
+*servers only; needs: Moderate Members.*
+
+### `/cases`
+
+List a member's moderation cases.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Whose cases. |
+| `action` | no | Only this kind of case. Choices: `warn`; `note`; `timeout`; `untimeout`; `kick`; `softban`; `ban`; `unban`. |
+| `include_revoked` | no | Also show revoked cases. |
+
+Usage: `/cases <member> [action] [include_revoked]`
+
+*servers only; needs: Moderate Members.*
+
 ### `/config`
 
 Show this server's settings.
@@ -374,6 +444,19 @@ Usage: `/kick <member> [reason]`
 Check what Aha needs to moderate this server.
 
 *cooldown: 1 per 10 s per server; servers only; needs: Manage Guild.*
+
+### `/note`
+
+Add a private staff note about a member.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `member` | yes | Who the note is about. |
+| `text` | yes | The note. |
+
+Usage: `/note <member> <text>`
+
+*servers only; needs: Moderate Members.*
 
 ### `/serverdata`
 
@@ -464,3 +547,15 @@ Right-click a message: **Apps → Count reactions**.
 ### Summarize (message menu)
 
 Right-click a message: **Apps → Summarize**.
+
+### Timeout 10 minutes (user menu)
+
+Right-click a user: **Apps → Timeout 10 minutes**.
+
+### View cases (user menu)
+
+Right-click a user: **Apps → View cases**.
+
+### Warn… (user menu)
+
+Right-click a user: **Apps → Warn…**.
