@@ -141,6 +141,9 @@ def test_writing_before_anything_was_cached_is_fine() -> None:
     asyncio.run(cache.set_summaries(5, True, 7))
     asyncio.run(cache.disable(5, "roll", 7))
     asyncio.run(cache.enable(5, "roll", 7))
+    asyncio.run(cache.set_mod_retention(5, 90, 7))
+    asyncio.run(cache.set_mod_flag(5, "mod_dm", False, 7))
+    asyncio.run(cache.set_mod_log_channel(5, 9, 7))
     asyncio.run(cache.delete(5))
 
     assert [call[0] for call in backend.calls] == [
@@ -148,6 +151,9 @@ def test_writing_before_anything_was_cached_is_fine() -> None:
         "summaries",
         "disable",
         "enable",
+        "retention",
+        "flag",
+        "modlog",
         "delete",
     ]
 

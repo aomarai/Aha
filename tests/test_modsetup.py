@@ -352,34 +352,44 @@ class Everyone:
 
 
 class LogChannel:
-    def __init__(self, *, post: bool = True, public: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        post: bool = True,
+        public: bool = False,
+        view: bool = True,
+        send: bool = True,
+        embed: bool = True,
+    ) -> None:
         self.mention = "<#55>"
         self._post = post
         self._public = public
+        self._perms = (view and post, send and post, embed and post)
 
     def permissions_for(self, who: Any) -> discord.Permissions:
         if isinstance(who, Everyone):
             return discord.Permissions(view_channel=who.view)
-        return discord.Permissions(
-            view_channel=self._post, send_messages=self._post, embed_links=self._post
-        )
+        assert hasattr(who, "guild_permissions")  # asked about Aha's own member
+        view, send, embed = self._perms
+        return discord.Permissions(view_channel=view, send_messages=send, embed_links=embed)
 
 
-def modlog_report(
+def modlog_field(
     settings: GuildSettings,
     channel: Any,
     *,
     audit: bool = True,
     public: bool = False,
     german: bool = False,
-) -> str:
+    spy: list[int] | None = None,
+) -> discord.embeds.EmbedProxy | Any:
     permissions = modperms.invite_permissions()
     permissions.update(view_audit_log=audit)
     guild = _guild(permissions, [])
     guild.get_channel = lambda channel_id: channel if channel_id == 55 else None
     guild.default_role = Everyone(public)
     bot = FakeBot(counts={})
-    bot.guild_settings = Named(get=_settings_of(settings))
+    bot.guild_settings = Named(get=_settings_of(settings, spy))
     channel_perms = channel
     if channel is not None and public:
         channel._public = True
@@ -388,13 +398,19 @@ def modlog_report(
         ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
     run(ModSetup(cast("Any", bot)), ctx)
     name = "Mod-Log" if german else "Mod log"
-    value = {f.name: f.value for f in _embed(ctx).fields}[name]
-    assert value is not None and channel_perms is channel
-    return value
+    (field,) = [f for f in _embed(ctx).fields if f.name == name]
+    assert field.value is not None and channel_perms is channel
+    return field
 
 
-def _settings_of(settings: GuildSettings) -> Any:
+def modlog_report(settings: GuildSettings, channel: Any, **kwargs: Any) -> str:
+    return cast("str", modlog_field(settings, channel, **kwargs).value)
+
+
+def _settings_of(settings: GuildSettings, spy: list[int] | None = None) -> Any:
     async def get(guild_id: int) -> GuildSettings:
+        if spy is not None:
+            spy.append(guild_id)
         return settings
 
     return get
@@ -458,3 +474,43 @@ def test_the_mod_log_report_speaks_german() -> None:
     assert value.splitlines()[0] == "Fälle werden in <#55> gepostet."
     assert "❌ Aha kann dort nicht posten" in value and "⚠️ Alle können diesen Kanal lesen." in value
     assert value.splitlines()[-1].startswith("✅ Banns, Kicks und Stummschaltungen")
+
+
+def test_the_mod_log_field_is_wide_in_every_state_and_asks_for_this_server() -> None:
+    asked: list[int] = []
+    for settings, channel, audit in (
+        (GuildSettings(11), None, True),  # none
+        (GuildSettings(11, mod_log_channel_id=77), None, True),  # gone
+        (GuildSettings(11, mod_log_channel_id=55), LogChannel(), True),  # healthy
+    ):
+        field = modlog_field(settings, channel, audit=audit, spy=asked)
+        assert field.inline is False
+    assert set(asked) == {11}
+
+
+@pytest.mark.parametrize("missing", ["view", "send", "embed"])
+def test_each_permission_aha_needs_in_the_mod_log_matters(missing: str) -> None:
+    value = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel(**{missing: False}))
+
+    assert "❌ Aha cannot post there" in value
+    assert "❌ Aha cannot post there" not in modlog_report(
+        GuildSettings(11, mod_log_channel_id=55), LogChannel()
+    )
+
+
+def test_every_state_of_the_mod_log_field_speaks_german() -> None:
+    assert modlog_report(GuildSettings(11), None, german=True).startswith("Kein Mod-Log gesetzt.")
+    assert modlog_report(GuildSettings(11, mod_log_channel_id=77), None, german=True).startswith(
+        "Der Mod-Log-Kanal wurde gelöscht."
+    )
+    off = modlog_report(
+        GuildSettings(11, mod_log_channel_id=55, mod_capture=False), LogChannel(), german=True
+    )
+    assert off.endswith(
+        "Moderation direkt in Discord wird nicht erfasst "
+        "(`/configure mod-capture on` schaltet das ein)."
+    )
+    blind = modlog_report(
+        GuildSettings(11, mod_log_channel_id=55), LogChannel(), audit=False, german=True
+    )
+    assert blind.endswith("Erteile Audit-Log ansehen.")

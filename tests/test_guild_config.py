@@ -370,6 +370,24 @@ def test_the_cog_builds_its_stores_on_the_bots_database(monkeypatch: pytest.Monk
     assert cast("Any", Config(cast("Any", FakeBot(FakeSettings()))))._shows is None
 
 
+def test_the_cog_builds_the_case_store_on_the_bots_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[Any] = []
+
+    def make(db: Any) -> str:
+        built.append(db)
+        return "cases"
+
+    monkeypatch.setattr(config_module, "ModCaseStore", make)
+    database = Named()
+
+    cog = Config(cast("Any", FakeBot(FakeSettings(), db=database)))
+
+    assert built == [database] and cast("Any", cog)._cases == "cases"
+    assert cast("Any", Config(cast("Any", FakeBot(FakeSettings()))))._cases is None
+
+
 def test_the_purge_also_deletes_the_shows_followed_in_that_guild() -> None:
     settings, jobs, shows = FakeSettings(), FakeJobs(), FakeShows()
     cog = Config(cast("Any", FakeBot(settings)), cast("Any", jobs), cast("Any", shows))

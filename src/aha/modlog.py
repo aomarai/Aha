@@ -26,7 +26,15 @@ from aha.jobstore import Job
 from aha.modcasestore import REASON_LIMIT, Case, ModCaseStore
 from aha.textutil import plain
 
-__all__ = ["capture", "format_length", "nonce_for", "post_case", "render", "target_of"]
+__all__ = [
+    "MODERATION_ACTIONS",
+    "capture",
+    "format_length",
+    "nonce_for",
+    "post_case",
+    "render",
+    "target_of",
+]
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +46,17 @@ _COLOURS = {
     "timeout": 0xFEE75C,
     "warn": 0xFEE75C,
 }
+
+
+#: The audit-log actions that can be moderation (everything else is ignored before any lookup).
+MODERATION_ACTIONS = frozenset(
+    {
+        discord.AuditLogAction.ban,
+        discord.AuditLogAction.unban,
+        discord.AuditLogAction.kick,
+        discord.AuditLogAction.member_update,
+    }
+)
 
 
 def format_length(seconds: int) -> str:
@@ -131,8 +150,7 @@ async def post_case(
 
 def target_of(entry: discord.AuditLogEntry) -> int | None:
     """The id of the member an audit entry is about."""
-    target = entry.target
-    return None if target is None else getattr(target, "id", None)
+    return getattr(entry.target, "id", None)
 
 
 def _timeout_change(entry: discord.AuditLogEntry) -> tuple[bool, datetime | None]:
@@ -148,7 +166,6 @@ async def capture(
     cases: ModCaseStore,
     *,
     bot_id: int,
-    now: datetime,
 ) -> Case | None:
     """Record the case a native audit entry stands for; ``None`` if it is none or a repeat."""
     if entry.user_id == bot_id:
@@ -157,7 +174,8 @@ async def capture(
     if target is None:
         return None
     action: str
-    expires: datetime | None = None
+    ends: datetime | None = None
+    duration: int | None = None
     if entry.action is discord.AuditLogAction.ban:
         action = "ban"
     elif entry.action is discord.AuditLogAction.unban:
@@ -165,15 +183,15 @@ async def capture(
     elif entry.action is discord.AuditLogAction.kick:
         action = "kick"
     elif entry.action is discord.AuditLogAction.member_update:
-        is_timeout, expires = _timeout_change(entry)
+        is_timeout, ends = _timeout_change(entry)
         if not is_timeout:
             return None
-        action = "untimeout" if expires is None else "timeout"
+        action = "untimeout" if ends is None else "timeout"
+        if ends is not None:
+            # From the entry's own time, not when it arrived: a late event keeps the real length.
+            duration = max(1, int((ends - entry.created_at).total_seconds()))
     else:
         return None
-    duration = None
-    if action == "timeout" and expires is not None:
-        duration = max(1, int((expires - now).total_seconds()))
     return await cases.open_case(
         entry.guild.id,
         action,
@@ -181,7 +199,7 @@ async def capture(
         moderator_id=entry.user_id,
         reason=(entry.reason or "")[:REASON_LIMIT],
         duration_s=duration,
-        expires_at=expires if action == "timeout" else None,
+        expires_at=ends,
         source="native",
         audit_entry_id=entry.id,
         close_bans=action in ("ban", "unban"),

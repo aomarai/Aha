@@ -9,8 +9,6 @@ server has configured a mod log, and ``/configure mod-capture off`` opts out.
 from __future__ import annotations
 
 import logging
-import time
-from datetime import UTC, datetime
 
 import discord
 from discord.ext import commands
@@ -25,11 +23,6 @@ from aha.modcasestore import LOG_KIND, ModCaseStore
 __all__ = ["ModLog", "setup"]
 
 log = logging.getLogger(__name__)
-
-
-def utcnow() -> datetime:
-    """The current time in UTC (a seam for tests)."""
-    return datetime.fromtimestamp(time.time(), UTC)
 
 
 class ModLog(commands.Cog):
@@ -56,15 +49,17 @@ class ModLog(commands.Cog):
     @commands.Cog.listener()
     async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry) -> None:
         """Turn a ban, unban, kick or timeout made outside Aha into a case."""
-        if self.bot.db is None or self.bot.user is None:
+        if (
+            self.bot.db is None
+            or self.bot.user is None
+            or entry.action not in modlog.MODERATION_ACTIONS
+        ):
             return
         settings = await settings_of(self.bot, entry.guild.id)
         if settings.mod_log_channel_id is None or not settings.mod_capture:
             return
         try:
-            await modlog.capture(
-                entry, ModCaseStore(self.bot.db), bot_id=self.bot.user.id, now=utcnow()
-            )
+            await modlog.capture(entry, ModCaseStore(self.bot.db), bot_id=self.bot.user.id)
         except Exception:
             log.exception("Could not record a native moderation action")
 

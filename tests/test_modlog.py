@@ -16,7 +16,7 @@ from aha.cogs.modlog import setup as modlog_setup
 from aha.guildsettings_store import GuildSettings
 from aha.jobstore import Job
 from aha.modcasestore import LOG_KIND
-from aha.modlog import capture, format_length, nonce_for, post_case, render
+from aha.modlog import MODERATION_ACTIONS, capture, format_length, nonce_for, post_case, render
 from tests.helpers import Named
 from tests.modfakes import FakeCases, make_case
 
@@ -116,8 +116,8 @@ def test_the_post_is_in_the_servers_language() -> None:
     embed = titles({"case_no": 5, "action": "kick", "status": "revoked"}, "de")
 
     assert embed.title == "Fall #5 · Kick"
-    assert fields(embed)["Moderator"] == ("<@60>", True)
-    assert fields(embed)["Status"] == ("Aufgehoben", True)
+    assert fields(embed)["Durchgeführt von"] == ("<@60>", True)
+    assert fields(embed)["Zustand"] == ("Aufgehoben", True)
     assert "Grund" in fields(embed)
 
 
@@ -265,13 +265,14 @@ def entry(action: discord.AuditLogAction, **kwargs: Any) -> Any:
         "id": 9000,
         "guild": Named(id=11),
         "after": Named(),
+        "created_at": NOW,
     }
     values.update(kwargs)
     return Named(**values)
 
 
 def do_capture(cases: FakeCases, the_entry: Any, bot_id: int = 99) -> Any:
-    return asyncio.run(capture(the_entry, cast("Any", cases), bot_id=bot_id, now=NOW))
+    return asyncio.run(capture(the_entry, cast("Any", cases), bot_id=bot_id))
 
 
 @pytest.mark.parametrize(
@@ -427,7 +428,6 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
         return cases
 
     monkeypatch.setattr(cog_module, "ModCaseStore", make)
-    monkeypatch.setattr(cog_module, "utcnow", lambda: NOW)
     return Named(cases=cases, dbs=dbs)
 
 
@@ -494,6 +494,22 @@ def test_a_failure_while_capturing_is_logged_not_raised(
     assert caplog.messages == ["Could not record a native moderation action"]
 
 
+def test_the_post_job_asks_for_the_cases_own_server(stores: Any) -> None:
+    bot = FakeBot(db=Named())
+    asked: list[int] = []
+
+    async def spy(guild_id: int) -> GuildSettings:
+        asked.append(guild_id)
+        return GuildSettings(guild_id, mod_log_channel_id=55)
+
+    bot.guild_settings = Named(get=spy)
+    stores.cases.cases[(11, 7)] = make_case(case_no=7)
+
+    asyncio.run(ModLog(cast("Any", bot)).post(job()))
+
+    assert asked == [11, 11]  # the channel, then the language
+
+
 def test_the_post_job_uses_the_servers_channel_and_language(stores: Any) -> None:
     bot = FakeBot(db=Named())
     bot.settings = GuildSettings(11, locale="de", mod_log_channel_id=55)
@@ -528,3 +544,52 @@ def test_setup_registers_the_handler_when_there_is_a_scheduler() -> None:
     bare = FakeBot()
     asyncio.run(modlog_setup(cast("Any", bare)))
     assert len(bare.cogs) == 1
+
+
+def test_the_listener_ignores_other_audit_entries_before_looking_anything_up(stores: Any) -> None:
+    bot = FakeBot(db=Named())
+    looked_up: list[int] = []
+
+    async def spy(guild_id: int) -> GuildSettings:
+        looked_up.append(guild_id)
+        return bot.settings
+
+    bot.guild_settings = Named(get=spy)
+
+    asyncio.run(
+        ModLog(cast("Any", bot)).on_audit_log_entry_create(
+            entry(discord.AuditLogAction.message_delete)
+        )
+    )
+
+    assert looked_up == [] and stores.cases.opened == []
+    assert discord.AuditLogAction.ban in MODERATION_ACTIONS
+
+
+def test_every_label_of_a_post_is_in_the_servers_language() -> None:
+    ends = datetime(2030, 6, 8, tzinfo=UTC)
+    embed = render(
+        make_case(
+            action="timeout",
+            moderator_id=None,
+            reason="",
+            expires_at=ends,
+            status="revoked",
+            source="native",
+        ),
+        "de",
+    )
+
+    assert fields(embed) == {
+        "Mitglied": ("<@50> (50)", True),
+        "Durchgeführt von": ("unbekannt", True),
+        "Grund": ("keiner", False),
+        "Endet": (f"<t:{int(ends.timestamp())}:R>", True),
+        "Zustand": ("Aufgehoben", True),
+        "Quelle": ("In Discord erledigt", True),
+    }
+    assert embed.description == ""  # the title and fields say it all
+
+
+def test_a_post_has_no_description_text() -> None:
+    assert render(make_case(), "en-US").description == ""
