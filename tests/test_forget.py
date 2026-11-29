@@ -11,7 +11,7 @@ import discord
 import pytest
 
 from aha.cogs import forget as forget_module
-from aha.cogs.forget import CONFIRM_WINDOW, Forget, ForgetButton
+from aha.cogs.forget import CONFIRM_WINDOW, Forget, ForgetButton, fingerprint
 from aha.cogs.forget import setup as forget_setup
 from aha.privacy import GUILD_TABLES, USER_TABLES, UserPurge, purge_user
 from tests.helpers import Named, StubContext, StubInteraction, as_context, as_interaction
@@ -538,3 +538,99 @@ def test_with_no_temporary_ban_the_confirmation_is_unchanged(cases: FakeCases) -
         "to confirm."
     )
     assert "temporary ban" not in kwargs["embed"].description
+
+
+def test_the_warning_button_carries_a_fingerprint_of_the_bans_it_listed(cases: FakeCases) -> None:
+    ends = datetime(2030, 1, 2, 3, 4, tzinfo=UTC)
+    cases.bans = [(11, ends)]
+    cog = Forget(cast("Any", FakeBot(db=Named())))
+    ctx = StubContext()
+
+    run(cog, ctx)
+
+    ((_, kwargs),) = ctx.replies
+    (button,) = kwargs["view"].children
+    assert (
+        button.custom_id == f"aha:forget:33:{int(NOW) + CONFIRM_WINDOW}:{fingerprint(cases.bans)}"
+    )
+    assert len(button.custom_id) <= 100
+
+
+def test_the_fingerprint_changes_with_the_set_of_bans_and_not_with_their_order() -> None:
+    a = datetime(2030, 1, 2, tzinfo=UTC)
+    b = datetime(2030, 1, 3, tzinfo=UTC)
+
+    assert fingerprint([(1, a), (2, b)]) == fingerprint([(2, b), (1, a)])
+    assert fingerprint([(1, a)]) != fingerprint([(1, a), (2, b)])
+    assert fingerprint([(1, a)]) != fingerprint([(1, b)])
+    assert len(fingerprint([])) == 8
+
+
+def test_a_click_after_the_bans_changed_deletes_nothing_and_asks_to_run_it_again(
+    cases: FakeCases,
+) -> None:
+    ends = datetime(2030, 1, 2, tzinfo=UTC)
+    cases.bans = [(11, ends), (12, ends)]  # a second ban arrived after the warning
+    interaction = interaction_with(FakeBot(db=Named()))
+    button = ForgetButton(33, int(NOW) + 10, bans=fingerprint([(11, ends)]))
+
+    click(button, interaction)
+
+    (edited,) = interaction.edited
+    assert edited["embed"].description == (
+        "Your temporary bans changed since the warning, so nothing was deleted. "
+        "Run `/forgetme` again to see the current list."
+    )
+    assert edited["view"] is None
+    assert cases.users == []  # nothing was purged
+
+
+def test_a_click_with_unchanged_bans_goes_ahead(
+    monkeypatch: pytest.MonkeyPatch, cases: FakeCases
+) -> None:
+    ends = datetime(2030, 1, 2, tzinfo=UTC)
+    cases.bans = [(11, ends)]
+    for name, fake in (
+        ("JobStore", FakeJobs()),
+        ("GuildSettingsStore", FakeSettings()),
+        ("UsageStore", FakeUsage()),
+        ("ShowStore", FakeShows()),
+        ("QueueStore", FakeQueue()),
+        ("EventStore", FakeEvents()),
+        ("ExportStore", FakeExports()),
+    ):
+        monkeypatch.setattr(forget_module, name, lambda db, fake=fake: fake)
+    interaction = interaction_with(FakeBot(db=Named()))
+
+    click(ForgetButton(33, int(NOW) + 10, bans=fingerprint(cases.bans)), interaction)
+
+    assert cases.users == [33]
+    assert interaction.edited[0]["embed"].description.startswith("Done.")
+
+
+def test_a_button_with_a_fingerprint_is_rebuilt_from_its_custom_id() -> None:
+    match = re.fullmatch(
+        ForgetButton.__discord_ui_compiled_template__.pattern, "aha:forget:33:1900000100:0123abcd"
+    )
+    assert match is not None
+
+    button = asyncio.run(
+        ForgetButton.from_custom_id(as_interaction(StubInteraction()), cast("Any", Named()), match)
+    )
+
+    assert (button.owner_id, button.expires, button.bans) == (33, 1_900_000_100, "0123abcd")
+
+
+def test_a_very_long_ban_list_is_cut_to_fit_one_embed(cases: FakeCases) -> None:
+    ends = datetime(2030, 1, 2, tzinfo=UTC)
+    cases.bans = [(guild, ends) for guild in range(1, 41)]
+    cog = Forget(cast("Any", FakeBot(db=Named())))
+    ctx = StubContext()
+
+    run(cog, ctx)
+
+    ((_, kwargs),) = ctx.replies
+    text = kwargs["embed"].description
+    assert text.count("would have ended") == forget_module.MAX_LISTED_BANS
+    assert text.endswith("- …and 25 more")
+    assert len(text) < 4096

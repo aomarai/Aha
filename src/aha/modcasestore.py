@@ -397,15 +397,17 @@ class ModCaseStore:
     async def sweep(self, limit: int) -> int:
         """Delete at most ``limit`` cases older than their server's retention; return how many.
 
-        Retention counts from when a case was recorded, but a sanction that is still running is
+        Retention counts from when a case was recorded, but a sanction that is still active is
         kept until it ends plus the retention period, so a long ban never loses its record early.
+        A revoked or expired case no longer has a running sanction, so only its age counts.
         """
         async with self._db.acquire() as conn, conn.transaction():
             rows = await conn.fetch(
                 "DELETE FROM mod_cases WHERE (guild_id, case_no) IN ("
                 "SELECT c.guild_id, c.case_no FROM mod_cases c "
                 "LEFT JOIN guild_settings s ON s.guild_id = c.guild_id "
-                "WHERE greatest(c.created_at, coalesce(c.expires_at, c.created_at)) < "
+                "WHERE greatest(c.created_at, "
+                "CASE WHEN c.status = 'active' THEN c.expires_at END) < "
                 f"now() - make_interval(days => coalesce(s.mod_retention_days, "
                 f"{DEFAULT_RETENTION_DAYS})) ORDER BY c.created_at LIMIT $1) RETURNING job_id",
                 limit,

@@ -284,7 +284,9 @@
     "config.retention_set": "Moderationsfälle werden jetzt {days} Tage aufbewahrt. Ältere löscht die tägliche Bereinigung.",
     "serverdata.scope.moderation": "die Moderationsfälle",
     "serverdata.table.mod_cases": "Moderationsfälle",
-    "serverdata.table.mod_case_counters": "Fallzähler"
+    "serverdata.table.mod_case_counters": "Fallzähler",
+    "forget.bans_changed": "Deine befristeten Banns haben sich seit der Warnung geändert, deshalb wurde nichts gelöscht. Führe `/forgetme` erneut aus, um die aktuelle Liste zu sehen.",
+    "forget.bans_more": "- …und {count} weitere"
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

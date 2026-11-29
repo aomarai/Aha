@@ -1794,3 +1794,22 @@ async def test_a_server_can_choose_how_long_it_keeps_cases(
     with pytest.raises(asyncpg.CheckViolationError):
         await settings_store.set_mod_retention(5, 731, by=7)
     assert (await settings_store.export_guild(5))["guild_settings"][0]["mod_retention_days"] == 90
+
+
+async def test_a_revoked_or_expired_case_is_kept_only_for_its_age_not_its_old_end_date(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    revoked = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    expired = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    running = await _case(cases, action="ban", expires_at=_later(86400 * 700))
+    await cases.set_status(1, revoked.case_no, "revoked")
+    await cases.set_status(1, expired.case_no, "expired")
+    async with store._db.acquire() as conn:
+        await conn.execute("UPDATE mod_cases SET created_at = now() - interval '400 days'")
+
+    assert await cases.sweep(10) == 2
+
+    assert await cases.get(1, running.case_no) is not None
+    assert (
+        await cases.get(1, revoked.case_no) is None and await cases.get(1, expired.case_no) is None
+    )
