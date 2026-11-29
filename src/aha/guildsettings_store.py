@@ -7,6 +7,7 @@ mutation testing for the same reason as :mod:`aha.jobstore`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from aha.db import Database
 
@@ -107,6 +108,19 @@ class GuildSettingsStore:
                 "UPDATE guild_settings SET updated_by = 0 WHERE updated_by = $1", user_id
             )
         return int(result.rsplit(" ", 1)[-1])
+
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"guild_settings"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """The servers whose settings this user changed last, for ``/mydata``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT guild_id, updated_at FROM guild_settings WHERE updated_by = $1 "
+                "ORDER BY guild_id",
+                user_id,
+            )
+        return {"guild_settings": [dict(row) for row in rows]}
 
     async def delete(self, guild_id: int) -> bool:
         """Delete a guild's row; ``True`` when there was one."""

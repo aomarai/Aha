@@ -12,6 +12,7 @@ from discord.ext import commands
 
 from aha.bot import AhaBot
 from aha.db import Database
+from aha.exportstore import ExportStore
 from aha.jobstore import JobStore
 from aha.retention import KIND, RetentionSweep, Sweepable
 from aha.summarize_store import UsageStore
@@ -27,7 +28,7 @@ def sweepers(db: Database) -> dict[str, Sweepable]:
     A table whose retention in :mod:`aha.datainventory` is ``rolling:*`` and that is swept here
     must be listed; a test compares the two.
     """
-    return {"summarize_usage": UsageStore(db)}
+    return {"summarize_usage": UsageStore(db), "data_exports": ExportStore(db)}
 
 
 class Retention(commands.Cog):

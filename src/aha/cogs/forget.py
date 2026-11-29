@@ -20,6 +20,7 @@ from aha.bot import AhaBot
 from aha.commands import hybrid_command
 from aha.components import require_invoker
 from aha.eventstore import EventStore
+from aha.exportstore import ExportStore
 from aha.guildsettings_store import GuildSettingsStore
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import JobStore
@@ -94,6 +95,7 @@ class ForgetButton(
             ShowStore(bot.db),
             QueueStore(bot.db),
             EventStore(bot.db),
+            ExportStore(bot.db),
             self.owner_id,
         )
         text = t(

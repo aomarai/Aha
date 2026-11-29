@@ -191,6 +191,23 @@ class JobStore:
             )
         return int(result.rsplit(" ", 1)[-1])
 
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"scheduled_jobs"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A user's jobs (reminders), for ``/mydata``; not the ones a show subscription owns."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, kind, run_at, guild_id, payload FROM scheduled_jobs "
+                "WHERE user_id = $1 AND id NOT IN "
+                "(SELECT job_id FROM show_subscriptions WHERE job_id IS NOT NULL) "
+                "ORDER BY run_at, id",
+                user_id,
+            )
+        return {
+            "scheduled_jobs": [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
+        }
+
     async def purge_guild(self, guild_id: int) -> int:
         """Delete every job belonging to a guild (privacy deletion)."""
         async with self._db.acquire() as conn:

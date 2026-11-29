@@ -47,7 +47,7 @@
     "countdown.past": "Dieser Zeitpunkt liegt bereits in der Vergangenheit.",
     "countdown.default_title": "Countdown",
     "privacy.title": "Datenschutz",
-    "privacy.body": "Aha speichert deine Nachrichten oder den Text deiner Befehle **nicht**. Es behält nur, worum du es bittest: Erinnerungen, die du setzt (bis sie zugestellt oder gelöscht werden), und bei Servereinstellungen die ID des Admins, der sie zuletzt geändert hat. `/forgetme` löscht das. Betriebsprotokolle halten fest, wer welchen Befehl ausgeführt hat (IDs und Optionsnamen, nie Werte).\n\nDie vollständige Datenschutzerklärung: <{privacy_url}>\nNutzungsbedingungen: <{terms_url}>",
+    "privacy.body": "Aha speichert deine Nachrichten oder den Text deiner Befehle **nicht**. Es behält nur, worum du es bittest: Erinnerungen, die du setzt (bis sie zugestellt oder gelöscht werden), und bei Servereinstellungen die ID des Admins, der sie zuletzt geändert hat. `/mydata` gibt dir eine Kopie, `/forgetme` löscht das. Betriebsprotokolle halten fest, wer welchen Befehl ausgeführt hat (IDs und Optionsnamen, nie Werte).\n\nDie vollständige Datenschutzerklärung: <{privacy_url}>\nNutzungsbedingungen: <{terms_url}>",
     "help.none": "Keine Befehle verfügbar.",
     "polls.no_reactions": "Diese Nachricht hat keine Reaktionen.",
     "polls.bad_question": "Die Frage muss 1 bis {limit} Zeichen lang sein.",
@@ -222,7 +222,12 @@
     "events.cancel_denied": "Nur der Gastgeber oder jemand mit „Events verwalten“ kann dieses Event absagen.",
     "events.cancelled": "**{title}** wurde abgesagt.",
     "events.reminder": "**{title}** beginnt {when}.{card}",
-    "events.when_gap": "Diese Uhrzeit gibt es in dieser Zeitzone nicht (die Uhr springt darüber). Wähle eine andere Zeit."
+    "events.when_gap": "Diese Uhrzeit gibt es in dieser Zeitzone nicht (die Uhr springt darüber). Wähle eine andere Zeit.",
+    "mydata.unavailable": "Aha speichert in dieser Installation keine personenbezogenen Daten in einer Datenbank, es gibt also nichts zu exportieren. Betriebsprotokolle sind in der Datenschutzerklärung beschrieben.",
+    "mydata.limited": "Du hast deine Daten gerade erst exportiert. Du kannst es {when} wieder tun.",
+    "mydata.failed": "Beim Sammeln deiner Daten ist etwas schiefgelaufen, und es wurde nichts gesendet. Bitte versuche es gleich noch einmal.",
+    "mydata.summary": "Hier sind deine Daten: {rows} Zeile(n) auf {servers} Server(n). Die Datei listet sie nach Tabelle und dann nach Server auf (`none` für alles ohne Server). Nur du kannst sie sehen. `/forgetme` löscht sie.",
+    "mydata.send_failed": "Aha konnte deine Daten nicht senden (Discord hat den Upload abgelehnt). Eine Datei, die doch angekommen ist, ist unvollständig. Bitte versuche es gleich noch einmal."
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",
@@ -266,6 +271,7 @@
     "List this server's upcoming events.": "Zeigt die kommenden Events dieses Servers.",
     "List the events you answered.": "Zeigt die Events, auf die du geantwortet hast.",
     "Cancel one of your events.": "Sagt eines deiner Events ab.",
-    "The event to cancel.": "Das Event, das abgesagt wird."
+    "The event to cancel.": "Das Event, das abgesagt wird.",
+    "Get a copy of everything Aha stores about you.": "Gibt dir eine Kopie von allem, was Aha über dich speichert."
   }
 }
