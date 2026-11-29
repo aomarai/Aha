@@ -23,7 +23,7 @@ from aha.cogs.moderation import setup as moderation_setup
 from aha.guildsettings_store import GuildSettings
 from aha.jobstore import Job
 from aha.modcasestore import EscalationRule, Pending
-from aha.moderation import UNBAN_KIND, Outcome
+from aha.moderation import UNBAN_KIND, Outcome, Sanctions
 from tests.helpers import Named, StubContext, StubInteraction, as_context, as_interaction
 from tests.modfakes import FakeCases, FakeGuild, FakeMember, FakeUser, make_case
 
@@ -1374,7 +1374,7 @@ def test_an_escalation_is_audited_with_its_action(
     ]
 
 
-def test_a_warning_of_someone_who_is_not_a_member_never_escalates(world: Any) -> None:
+def test_a_threshold_reached_by_someone_who_left_is_noted_not_dropped(world: Any) -> None:
     world.cases.warn_count = 3
     world.cases.warn_rule = EscalationRule(3, "kick", None)
     ctx = ctx_for(world)
@@ -1382,4 +1382,70 @@ def test_a_warning_of_someone_who_is_not_a_member_never_escalates(world: Any) ->
     cog = Moderation(cast("Any", world.bot))
     asyncio.run(cog.run_action(CtxSpeaker(as_context(ctx)), "warn", FakeUser(50), "x"))
 
-    assert len(ctx.replies) == 1 and world.guild.calls == []
+    assert world.guild.calls == []
+    note = world.cases.opened[1]
+    assert (note["action"], note["source"], note["moderator_id"]) == ("note", "escalation", 99)
+    assert note["reason"] == "Escalation to kick after case #1 skipped: not_in_server"
+    escalated = ctx.replies[1][1]["embed"]
+    assert escalated.title == "Escalation after 3 active warnings"
+    assert note["target_id"] == 50 and note["guild_id"] == 11
+    assert escalated.description == (
+        "Case #2: Added a staff note about <@50>.\nThe warning reached an escalation threshold, "
+        "but the moderator who issued it could not do that themselves, so nothing was done. A "
+        "staff note in the mod log says why."
+    )
+
+
+def test_that_note_speaks_the_moderators_language(world: Any) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    ctx = german_ctx(world)
+
+    cog = Moderation(cast("Any", world.bot))
+    asyncio.run(cog.run_action(CtxSpeaker(as_context(ctx)), "warn", FakeUser(50), "x"))
+
+    embed = ctx.replies[1][1]["embed"]
+    assert embed.title == "Eskalation nach 3 aktiven Verwarnungen"
+    assert embed.description.startswith("Fall #2: Team-Notiz über <@50> angelegt.")
+
+
+def test_an_escalation_that_discord_refuses_leaves_a_note_and_tells_the_moderator(
+    world: Any,
+) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+    world.guild.error = discord.Forbidden(cast("Any", Named(status=403, reason="x")), "no")
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", FakeMember(50, position=1, log=world.log), "x")
+
+    assert ctx.replies[1][1]["embed"].description.startswith("Discord refused")
+    (warning, note) = world.cases.opened
+    assert warning["action"] == "warn"
+    assert (note["action"], note["source"]) == ("note", "escalation")
+    assert note["reason"] == "Escalation to kick after case #1 failed: forbidden"
+
+
+def test_an_escalation_that_blows_up_does_not_undo_the_warning_it_follows(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.cases.warn_count = 3
+    world.cases.warn_rule = EscalationRule(3, "kick", None)
+
+    async def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(Sanctions, "escalate", boom)
+    ctx = ctx_for(world)
+
+    with caplog.at_level("ERROR", logger="aha.cogs.moderation"):
+        run(world, ctx, "warn", FakeMember(50, position=1, log=world.log), "x")
+
+    assert ctx.replies[0][1]["embed"].description.startswith("Case #1: Warned")
+    assert ctx.replies[1][1]["embed"].description.startswith("Discord could not do that")
+    assert caplog.messages == ["An escalation failed"]
+
+    german = german_ctx(world)
+    with caplog.at_level("ERROR", logger="aha.cogs.moderation"):
+        run(world, german, "warn", FakeMember(50, position=1, log=world.log), "x")
+    assert german.replies[1][1]["embed"].description.startswith("Discord konnte das gerade nicht")

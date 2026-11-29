@@ -768,3 +768,32 @@ def test_nobody_can_be_escalated_against_the_servers_owner() -> None:
     assert guild.calls == [] and outcome.warning == "mod.warning.escalation_skipped"
     assert cases.opened[0]["reason"].endswith("skipped: owner")
     assert (cases.opened[0]["guild_id"], cases.opened[0]["target_id"]) == (11, owner.id)
+
+
+def test_an_escalation_discord_refuses_leaves_a_note_that_says_what_failed() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    guild.error = discord.Forbidden(cast("Any", Named(status=403, reason="x")), "no")
+
+    outcome = escalate(
+        sanctions, guild, moderator, FakeMember(50, log=log), EscalationRule(3, "ban", None)
+    )
+
+    assert outcome.error == "mod.error.forbidden"
+    (note,) = cases.opened
+    assert (note["action"], note["source"], note["moderator_id"]) == ("note", "escalation", 99)
+    assert note["reason"] == "Escalation to ban after case #41 failed: forbidden"
+    assert (note["guild_id"], note["target_id"]) == (11, 50)
+
+
+def test_a_note_that_cannot_be_recorded_is_logged_and_never_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sanctions, cases, guild, _moderator, _log = build()
+    cases.fail_open = RuntimeError("down")
+    rule = EscalationRule(3, "kick", None)
+    trigger = make_case(case_no=41)
+
+    with caplog.at_level(logging.ERROR, logger="aha.moderation"):
+        note = asyncio.run(sanctions.note_escalation(guild, 50, rule, trigger, "skipped: x"))
+
+    assert note is None and caplog.messages == ["Could not record a skipped or failed escalation"]

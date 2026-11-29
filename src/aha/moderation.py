@@ -233,18 +233,11 @@ class Sanctions:
         )
         if isinstance(refusal, Refused):
             skipped = refusal.key.removeprefix("mod.refused.")
-            note = await self._cases.open_case(
-                guild.id,
-                "note",
-                target_id=target.id,
-                moderator_id=me.id,
-                reason=(
-                    f"Escalation to {rule.action} after case #{trigger.case_no} skipped: {skipped}"
-                ),
-                source="escalation",
+            note = await self.note_escalation(
+                guild, target.id, rule, trigger, f"skipped: {skipped}"
             )
             return Outcome(note, "none", warning="mod.warning.escalation_skipped")
-        return await self.perform(
+        outcome = await self.perform(
             guild,
             me,
             target,
@@ -256,6 +249,39 @@ class Sanctions:
             dm_enabled=dm_enabled,
             source="escalation",
         )
+        if outcome.error is not None:
+            # The threshold was crossed and the rule did not run; the count moves on, so it will
+            # not try again. Leave a trace the mod log shows.
+            await self.note_escalation(
+                guild,
+                target.id,
+                rule,
+                trigger,
+                f"failed: {outcome.error.removeprefix('mod.error.')}",
+            )
+        return outcome
+
+    async def note_escalation(
+        self,
+        guild: discord.Guild,
+        target_id: int,
+        rule: EscalationRule,
+        trigger: Case,
+        what: str,
+    ) -> Case | None:
+        """Record, as a staff note by Aha, that a threshold was crossed and the rule did not run."""
+        try:
+            return await self._cases.open_case(
+                guild.id,
+                "note",
+                target_id=target_id,
+                moderator_id=guild.me.id,
+                reason=f"Escalation to {rule.action} after case #{trigger.case_no} {what}",
+                source="escalation",
+            )
+        except Exception:
+            log.exception("Could not record a skipped or failed escalation")
+            return None
 
     async def _tell(
         self,

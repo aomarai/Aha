@@ -407,35 +407,38 @@ class Moderation(commands.Cog):
             "Moderation action taken", extra={"event": "moderation.action", "moderation": action}
         )
         await ctx.say(summary(outcome, action, target.id, locale))
-        if (
-            outcome.escalation is not None
-            and outcome.case is not None
-            and isinstance(target, discord.Member)
-            and isinstance(ctx.author, discord.Member)
-        ):
-            await self._escalate(
-                ctx,
-                sanctions,
-                guild,
-                ctx.author,
-                target,
-                outcome.case,
-                outcome.escalation,
-                settings.mod_dm,
-            )
+        if outcome.escalation is not None and outcome.case is not None:
+            try:
+                await self._escalate(
+                    ctx, sanctions, guild, target, outcome.case, outcome.escalation, settings.mod_dm
+                )
+            except Exception:
+                # The warning is already recorded and reported; do not turn that into a failure.
+                log.exception("An escalation failed")
+                await ctx.say(embeds.error(t("mod.error.failed", ctx.locale)))
 
     async def _escalate(
         self,
         ctx: Speaker,
         sanctions: Sanctions,
         guild: discord.Guild,
-        author: discord.Member,
-        target: discord.Member,
+        target: discord.abc.Snowflake,
         trigger: Case,
         escalation: Escalation,
         dm_enabled: bool,
     ) -> None:
         """A warning reached a threshold the server's admin set: act, as Aha, if allowed."""
+        author = ctx.author
+        if not isinstance(target, discord.Member) or not isinstance(author, discord.Member):
+            # Left the server since the warning: nothing to act on, but say so in the mod log.
+            note = await sanctions.note_escalation(
+                guild, target.id, escalation.rule, trigger, "skipped: not_in_server"
+            )
+            skipped = Outcome(note, "none", warning="mod.warning.escalation_skipped")
+            embed = summary(skipped, "note", target.id, ctx.locale)
+            embed.title = t("mod.escalation.title", ctx.locale, count=escalation.count)
+            await ctx.say(embed)
+            return
         outcome = await sanctions.escalate(
             guild,
             author,
