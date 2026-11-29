@@ -22,6 +22,7 @@ USER_TABLES = frozenset(
         "voice_queue",
         "events",
         "event_rsvps",
+        "data_exports",
     }
 )
 
@@ -61,6 +62,11 @@ class _Events(Protocol):
         """Delete a user's event answers and the events they host."""
 
 
+class _Exports(Protocol):
+    async def purge_user(self, user_id: int) -> int:
+        """Delete a user's ``/mydata`` rate-limit row."""
+
+
 @dataclass(frozen=True, slots=True)
 class UserPurge:
     """What a deletion removed."""
@@ -77,6 +83,8 @@ class UserPurge:
     tracks: int
     #: Event answers (``/event``) and events you host deleted.
     events: int
+    #: The ``/mydata`` rate-limit record (0 or 1).
+    exports: int = 0
 
 
 async def purge_user(
@@ -86,6 +94,7 @@ async def purge_user(
     shows: _Shows,
     queue: _Queue,
     events: _Events,
+    exports: _Exports,
     user_id: int,
 ) -> UserPurge:
     """Delete everything stored about ``user_id`` and report how much there was.
@@ -100,4 +109,5 @@ async def purge_user(
         shows=await shows.purge_user(user_id),
         tracks=await queue.purge_user(user_id),
         events=await events.purge_user(user_id),
+        exports=await exports.purge_user(user_id),
     )

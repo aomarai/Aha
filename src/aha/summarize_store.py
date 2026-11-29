@@ -6,6 +6,8 @@ Counters only, never the text that was summarized. Pure SQL, verified against a 
 
 from __future__ import annotations
 
+from typing import Any
+
 from aha.db import Database
 
 __all__ = ["KEEP_DAYS", "UsageStore"]
@@ -59,6 +61,17 @@ class UsageStore:
                 "DELETE FROM summarize_usage WHERE user_id = $1", user_id
             )
         return int(result.rsplit(" ", 1)[-1])
+
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"summarize_usage"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A user's daily counters, for ``/mydata``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT day, used FROM summarize_usage WHERE user_id = $1 ORDER BY day", user_id
+            )
+        return {"summarize_usage": [dict(row) for row in rows]}
 
     async def sweep(self, limit: int) -> int:
         """Delete up to ``limit`` counters older than :data:`KEEP_DAYS`; return how many.

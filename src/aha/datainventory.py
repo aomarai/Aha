@@ -140,4 +140,15 @@ INVENTORY: dict[str, TableData] = {
         purpose="to deliver your reminder later",
         policy="until-run",
     ),
+    "data_exports": TableData(
+        user_column="user_id",
+        guild_column=None,
+        retention=(
+            "when you last used /mydata, so it can be limited to once an hour; deleted a day "
+            "later by the daily clean-up, and at once by /forgetme"
+        ),
+        purpose="to limit how often you can export your data",
+        policy="rolling:1d",
+        swept_by="retention_sweep",
+    ),
 }

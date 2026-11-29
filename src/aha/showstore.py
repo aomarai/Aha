@@ -237,6 +237,19 @@ class ShowStore:
             )
         return result.rsplit(" ", 1)[-1] == "1"
 
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"show_subscriptions"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A user's show subscriptions, for ``/mydata``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, guild_id, channel_id, show_id, show_name, lead_seconds, locale, "
+                "created_at FROM show_subscriptions WHERE user_id = $1 ORDER BY show_name, id",
+                user_id,
+            )
+        return {"show_subscriptions": [dict(row) for row in rows]}
+
     async def purge_user(self, user_id: int) -> int:
         """Delete every subscription of a user and their jobs (privacy deletion)."""
         return await self._purge(_PURGE_USER, user_id)

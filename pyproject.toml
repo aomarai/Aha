@@ -82,6 +82,7 @@ do_not_mutate = [
   "src/aha/showstore.py",
   "src/aha/queuestore.py",
   "src/aha/eventstore.py",
+  "src/aha/exportstore.py",
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
 pytest_add_cli_args = ["--no-cov", "-q", "-p", "no:cacheprovider"]

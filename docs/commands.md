@@ -65,6 +65,12 @@ List available commands.
 
 *cooldown: 3 per 10 s per user.*
 
+### `/mydata`
+
+Get a copy of everything Aha stores about you.
+
+*cooldown: 1 per 30 s per user.*
+
 ### `/myevents`
 
 List the events you answered.

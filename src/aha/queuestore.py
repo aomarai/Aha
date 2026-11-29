@@ -136,6 +136,19 @@ class QueueStore:
             )
         return int(result.rsplit(" ", 1)[-1])
 
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"voice_queue"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """The tracks a user queued, for ``/mydata``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, guild_id, video_id, title, length_ms, added_at FROM voice_queue "
+                "WHERE requester_id = $1 ORDER BY id",
+                user_id,
+            )
+        return {"voice_queue": [dict(row) for row in rows]}
+
     async def purge_user(self, user_id: int) -> int:
         """Delete every track a user queued (privacy deletion)."""
         async with self._db.acquire() as conn:
