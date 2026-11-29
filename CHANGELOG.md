@@ -6,6 +6,12 @@ for how a release is cut.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
+Data protection (#223). Migrations 0008 and 0009 apply on upgrade (`aha migrate` runs first); no new
+setting. The database and backups should be on encrypted storage before this is deployed anywhere
+that holds personal data (docs/runbooks/postgres.md).
+
 ### Added
 - A daily retention sweep (new `retention_sweep` job, migration 0008) deletes rows that outlived
   their retention, in bounded batches, and counts them in `aha_retention_deleted_total{table}`.
