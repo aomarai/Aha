@@ -84,15 +84,24 @@ def test_roles_above_lists_populated_roles_over_aha_highest_first() -> None:
         ],
     )
 
-    above = roles_above(roles, 5, {1: 9, 2: 9, 3: 2, 4: 1, 5: 0, 6: 4})
+    above = roles_above(
+        roles, cast("Any", Role(900, 5)), {1: 9, 2: 9, 3: 2, 4: 1, 5: 0, 6: 4, 900: 9}
+    )
 
-    assert [role.id for role in above] == [4, 3]
+    # Role 6 ties with Aha's role (position 5) and has members, so it is in the way too.
+    assert [role.id for role in above] == [4, 3, 6]
+
+
+def test_aha_own_role_is_never_listed() -> None:
+    own = Role(900, 5)
+
+    assert roles_above(cast("Any", [own]), cast("Any", own), {900: 3}) == []
 
 
 def test_a_missing_role_count_means_no_members() -> None:
     roles = cast("list[discord.Role]", [Role(3, 7)])
 
-    assert roles_above(roles, 5, {}) == []
+    assert roles_above(roles, cast("Any", Role(900, 5)), {}) == []
 
 
 def test_a_server_with_every_permission_gets_a_clean_report() -> None:
@@ -143,6 +152,24 @@ def test_missing_permissions_are_marked_and_linked() -> None:
     assert held.is_subset(asked)
     assert modperms.invite_permissions().is_subset(asked)
     assert "holds every permission" not in embed.description
+
+
+def test_the_link_does_not_copy_unrelated_permissions() -> None:
+    held = discord.Permissions(
+        modperms.BASE_PERMISSIONS
+        | discord.Permissions(kick_members=True, mention_everyone=True).value
+    )
+    ctx = _ctx(_guild(held, []))
+
+    run(ModSetup(cast("Any", FakeBot(counts={}))), ctx)
+
+    description = _embed(ctx).description
+    assert description is not None
+    link = description.split("](")[1].split(")")[0]
+    asked = discord.Permissions(int(parse_qs(urlparse(link).query)["permissions"][0]))
+    assert asked.mention_everyone is False
+    assert asked.kick_members is True
+    assert asked.ban_members is True
 
 
 def test_no_link_without_an_application_id() -> None:

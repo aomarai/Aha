@@ -32,18 +32,22 @@ MAX_ROLES = 10
 
 
 def roles_above(
-    roles: Sequence[discord.Role], top_position: int, counts: dict[int, int]
+    roles: Sequence[discord.Role], own: discord.Role, counts: dict[int, int]
 ) -> list[discord.Role]:
-    """Roles above ``top_position`` that have members, highest first.
+    """Roles at or above ``own`` (Aha's highest) that have members, highest first.
 
-    Aha cannot act on a member whose highest role is at or above its own, so these are the people
-    it will refuse. ``@everyone`` and roles nobody holds are left out.
+    Aha cannot act on a member whose highest role is at or above its own, so a role that ties with
+    it counts (Discord breaks a tie by id, and Aha refuses either way). ``own`` itself,
+    ``@everyone`` and roles nobody holds are left out.
     """
     return sorted(
         (
             role
             for role in roles
-            if not role.is_default() and role.position > top_position and counts.get(role.id, 0) > 0
+            if not role.is_default()
+            and role.id != own.id
+            and role.position >= own.position
+            and counts.get(role.id, 0) > 0
         ),
         key=lambda role: role.position,
         reverse=True,
@@ -107,9 +111,12 @@ class ModSetup(commands.Cog):
         description = t("mod.setup.intro", locale)
         application_id = self.bot.application_id
         if missing and application_id is not None:
-            url = modperms.invite_url(
-                application_id, held | modperms.invite_permissions(), guild_id=guild.id
-            )
+            # Re-authorising replaces the integration role's permissions, so keep the moderation
+            # ones Aha has and add the missing; never copy in unrelated ones it merely inherits.
+            wanted = modperms.invite_permissions()
+            asked = discord.Permissions(modperms.BASE_PERMISSIONS | (held.value & wanted.value))
+            asked.update(**dict.fromkeys(missing, True))
+            url = modperms.invite_url(application_id, asked, guild_id=guild.id)
             description += "\n\n" + t("mod.setup.grant", locale, url=url)
         elif not missing:
             description += "\n\n" + t("mod.setup.complete", locale)
@@ -127,7 +134,7 @@ class ModSetup(commands.Cog):
         counts = await self.member_counts(guild)
         if counts is None:
             return (name, t("mod.setup.hierarchy_unknown", locale), False)
-        above = roles_above(guild.roles, me.top_role.position, counts)
+        above = roles_above(guild.roles, me.top_role, counts)
         if not above:
             return (name, t("mod.setup.hierarchy_ok", locale), False)
         shown = "\n".join(f"{role.mention}" for role in above[:MAX_ROLES])
