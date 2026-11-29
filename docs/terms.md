@@ -23,4 +23,8 @@ By adding Aha to a server or using its commands you agree to these terms and to
 8. **Changes.** These terms may change; continued use means acceptance. The history is public in the
    repository.
 
+Reporting: to report a bug or misuse of Aha (including a server using it to harass people), use
+`/about` or open an issue at <https://github.com/aomarai/Aha/issues/new/choose>. Reports are reviewed
+on a best-effort basis, at least weekly; for security problems use the private link there.
+
 Contact: <https://github.com/aomarai/Aha/issues>.

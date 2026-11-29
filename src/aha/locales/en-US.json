@@ -250,7 +250,8 @@
     "serverdata.table.event_rsvps": "event answers",
     "serverdata.table.voice_queue": "queued tracks",
     "serverdata.table.show_subscriptions": "show subscriptions",
-    "serverdata.table.scheduled_jobs": "scheduled jobs"
+    "serverdata.table.scheduled_jobs": "scheduled jobs",
+    "about.report": "Report a problem: <{url}>"
   },
   "commands": {}
 }

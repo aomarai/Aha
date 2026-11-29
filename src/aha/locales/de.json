@@ -250,7 +250,8 @@
     "serverdata.table.event_rsvps": "Event-Antworten",
     "serverdata.table.voice_queue": "Titel in der Warteschlange",
     "serverdata.table.show_subscriptions": "Serien-Abos",
-    "serverdata.table.scheduled_jobs": "geplante Aufgaben"
+    "serverdata.table.scheduled_jobs": "geplante Aufgaben",
+    "about.report": "Problem melden: <{url}>"
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

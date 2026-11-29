@@ -3,6 +3,9 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/aomarai/Aha/security/advisories/new
     about: Please do not open a public issue for a security problem.
+  - name: Report a data or privacy problem privately
+    url: https://github.com/aomarai/Aha/security/advisories/new
+    about: Data that should not have been exposed, or someone using Aha to expose people's data.
   - name: Read the docs first
     url: https://github.com/aomarai/Aha/blob/main/README.md
     about: Setup, configuration and the command list.
