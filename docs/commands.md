@@ -341,6 +341,19 @@ Usage: `/configure <setting> <value>`
 
 *cooldown: 1 per 5 s per server; servers only; needs: Manage Guild.*
 
+### `/serverdata`
+
+Export or delete the data Aha stores for this server.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `action` | yes | Export a copy, or delete. Choices: `export`; `delete`. |
+| `scope` | no | What to delete: everything, or one feature's data (default: everything). Choices: `all`; `settings`; `events`; `music`; `shows`; `reminders`. |
+
+Usage: `/serverdata <action> [scope]`
+
+*cooldown: 1 per 10 s per user; servers only; needs: Administrator.*
+
 ## Context menus
 
 ### Count reactions (message menu)

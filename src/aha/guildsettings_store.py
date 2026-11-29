@@ -109,6 +109,24 @@ class GuildSettingsStore:
             )
         return int(result.rsplit(" ", 1)[-1])
 
+    async def count_guild(self, guild_id: int) -> int:
+        """How many settings rows a guild has (0 or 1)."""
+        async with self._db.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM guild_settings WHERE guild_id = $1", guild_id
+            )
+        return int(value)
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A guild's settings, for ``/serverdata export``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT guild_id, locale, disabled_commands, log_channel_id, summaries_enabled, "
+                "updated_at, updated_by FROM guild_settings WHERE guild_id = $1",
+                guild_id,
+            )
+        return {"guild_settings": [dict(row) for row in rows]}
+
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
     EXPORTS = frozenset({"guild_settings"})
 

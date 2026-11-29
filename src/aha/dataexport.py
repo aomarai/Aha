@@ -130,7 +130,10 @@ def _items(export: Export) -> list[_Item]:
 
 
 def _document(
-    items: Sequence[_Item], user_id: int, generated_at: datetime, part: tuple[int, int] | None
+    items: Sequence[_Item],
+    subject: dict[str, int],
+    generated_at: datetime,
+    part: tuple[int, int] | None,
 ) -> bytes:
     """One document holding ``items`` (grouped by table, then server), as UTF-8 JSON."""
     tables: dict[str, dict[str, list[dict[str, Any]]]] = {}
@@ -139,7 +142,7 @@ def _document(
     document: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "generated_at": generated_at.isoformat(),
-        "user_id": str(user_id),
+        **{name: str(value) for name, value in subject.items()},
     }
     if part is not None:
         document["part"], document["parts"] = part
@@ -148,7 +151,7 @@ def _document(
 
 
 def _pack(
-    items: Sequence[_Item], user_id: int, generated_at: datetime, limit: int
+    items: Sequence[_Item], subject: dict[str, int], generated_at: datetime, limit: int
 ) -> list[Sequence[_Item]]:
     """Split ``items`` in halves until each half's real encoded document fits ``limit``.
 
@@ -157,20 +160,23 @@ def _pack(
     fields of a few hundred characters, far below any attachment limit.
     """
     widest = (_WIDEST_PART, _WIDEST_PART)
-    if len(items) <= 1 or len(_document(items, user_id, generated_at, widest)) <= limit:
+    if len(items) <= 1 or len(_document(items, subject, generated_at, widest)) <= limit:
         return [items]
     middle = len(items) // 2
-    return _pack(items[:middle], user_id, generated_at, limit) + _pack(
-        items[middle:], user_id, generated_at, limit
+    return _pack(items[:middle], subject, generated_at, limit) + _pack(
+        items[middle:], subject, generated_at, limit
     )
 
 
-def render(export: Export, user_id: int, generated_at: datetime, limit: int) -> list[bytes]:
-    """UTF-8 JSON documents, none larger than ``limit`` bytes (one unless the data is large)."""
-    groups = _pack(_items(export), user_id, generated_at, limit)
+def render(export: Export, generated_at: datetime, limit: int, **subject: int) -> list[bytes]:
+    """UTF-8 JSON documents, none larger than ``limit`` bytes (one unless the data is large).
+
+    ``subject`` names whose data it is, as one header field each (``user_id=7``, ``guild_id=9``).
+    """
+    groups = _pack(_items(export), subject, generated_at, limit)
     if len(groups) == 1:
-        return [_document(groups[0], user_id, generated_at, None)]
+        return [_document(groups[0], subject, generated_at, None)]
     return [
-        _document(group, user_id, generated_at, (number, len(groups)))
+        _document(group, subject, generated_at, (number, len(groups)))
         for number, group in enumerate(groups, start=1)
     ]

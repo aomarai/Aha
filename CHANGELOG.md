@@ -16,6 +16,10 @@ for how a release is cut.
   files). It never includes other people's answers to an event you host. Migration 0009 adds one
   small table, `data_exports`, that remembers when you last exported so the limit holds on every
   pod; it is deleted a day later and by `/forgetme`.
+- `/serverdata export` and `/serverdata delete` (the server's owner or an Administrator): a private
+  JSON copy of everything Aha stores for the server, and an immediate, two-step deletion of all of
+  it or of one feature's data (settings, events, music, show reminders, reminders set there). The
+  deletion runs as a `guild_data_delete` job, so it survives a restart. No new table.
 - `/about` links to the issue chooser ("Report a problem"), which gains an abuse report template.
   New runbook `docs/runbooks/security-incident.md` (detection, containment, scoping, notifying
   Discord, users and authorities, post-mortem).
