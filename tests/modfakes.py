@@ -118,6 +118,7 @@ class FakeGuild(discord.Guild):
         self.known: dict[int, Any] = {}
         self.ban_entries: list[Any] = []
         self.ban_error: BaseException | None = None
+        self.bans_calls: list[dict[str, Any]] = []
 
     id = cast("Any", property(lambda self: self._fid))
     name = cast("Any", property(lambda self: self._fname))
@@ -157,6 +158,7 @@ class FakeGuild(discord.Guild):
 
     async def bans(self, **kwargs: Any) -> AsyncIterator[Any]:
         inspect.signature(discord.Guild.bans).bind(self, **kwargs)
+        self.bans_calls.append(kwargs)
         if self.ban_error is not None:
             raise self.ban_error
         for entry in self.ban_entries:

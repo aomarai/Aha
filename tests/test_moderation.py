@@ -113,6 +113,7 @@ def test_a_timeout_sets_discords_timeout_with_the_audit_reason_and_records_its_e
     assert target.timeouts == [(length, {"reason": AUDIT})]
     (case,) = cases.opened
     assert (case["duration_s"], case["expires_at"]) == (7200, NOW + length)
+    assert (case["job_kind"], case["job_run_at"], case["job_user_id"]) == (None, None, None)
     assert outcome.case is not None
     description = target.sent[0]["embed"].description
     assert description == (
@@ -133,6 +134,15 @@ def test_ending_a_timeout_clears_it_and_tells_nobody() -> None:
     assert cases.opened[0]["duration_s"] is None
 
 
+def test_ending_a_timeout_ignores_any_length_it_is_given() -> None:
+    sanctions, _cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
+
+    perform(sanctions, guild, moderator, target, "untimeout", duration=timedelta(hours=1))
+
+    assert target.timeouts == [(None, {"reason": AUDIT})]
+
+
 def test_a_kick_tells_the_person_before_it_happens() -> None:
     sanctions, _cases, guild, moderator, log = build()
     target = FakeMember(50, log=log)
@@ -145,6 +155,26 @@ def test_a_kick_tells_the_person_before_it_happens() -> None:
     assert target.sent[0]["embed"].description == (
         "You were removed from **Cool Server**.\nReason: spam"
     )
+
+
+def test_a_ban_deletes_no_messages_unless_asked() -> None:
+    sanctions, _cases, guild, moderator, log = build()
+    target = FakeUser(50, log=log)
+
+    perform(sanctions, guild, moderator, target, "ban")
+
+    assert guild.calls[0][2]["delete_message_seconds"] == 0
+
+
+def test_a_discord_failure_is_logged_with_its_traceback(caplog: pytest.LogCaptureFixture) -> None:
+    sanctions, _cases, guild, moderator, log = build()
+    guild.error = discord.HTTPException(cast("Any", Named(status=500, reason="x")), "boom")
+
+    with caplog.at_level(logging.ERROR, logger="aha.moderation"):
+        perform(sanctions, guild, moderator, FakeUser(50, log=log), "ban")
+
+    assert caplog.messages == ["Discord refused a moderation action"]
+    assert caplog.records[0].exc_info is not None
 
 
 def test_a_permanent_ban_passes_the_message_deletion_through_and_schedules_nothing() -> None:

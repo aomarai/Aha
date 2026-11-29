@@ -127,7 +127,6 @@ class Sanctions:
                 if dm_enabled
                 else "off"
             )
-        warning: str | None = None
         try:
             warning = await self._act(guild, target, action, audit, duration, delete_seconds)
         except discord.Forbidden:
@@ -176,12 +175,10 @@ class Sanctions:
         if send is None:
             return "closed"
         key = "mod.dm.tempban" if action == "ban" and ends is not None else f"mod.dm.{action}"
-        text = t(
-            key,
-            locale,
-            server=plain(guild.name),
-            until=f"<t:{int(ends.timestamp())}:f>" if ends is not None else "",
-        )
+        values = {"server": plain(guild.name)}
+        if ends is not None:
+            values["until"] = f"<t:{int(ends.timestamp())}:f>"
+        text = t(key, locale, **values)
         if reason:
             text += "\n" + t("mod.dm.reason", locale, reason=plain(reason))
         try:
@@ -241,10 +238,9 @@ class Sanctions:
             return  # revoked, forgotten, or already ended by an earlier delivery
         try:
             await http.get_ban(case.target_id, guild_id)
-            banned = True
         except discord.NotFound:
-            banned = False  # lifted by hand in Discord: nothing to undo
-        if banned:
+            pass  # lifted by hand in Discord: nothing to undo, but the case still closes
+        else:
             reason = f"Temporary ban ended (case #{number})"
             with contextlib.suppress(discord.NotFound):  # lifted between the two calls
                 await http.unban(case.target_id, guild_id, reason=reason)

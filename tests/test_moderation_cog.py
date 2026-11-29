@@ -61,12 +61,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A bot with a database, fake stores and a frozen clock."""
     log: list[Any] = []
     cases = FakeCases(log)
-    monkeypatch.setattr(cog_module, "ModCaseStore", lambda db: cases)
+    dbs: list[Any] = []
+
+    def make_store(db: Any) -> FakeCases:
+        dbs.append(db)
+        return cases
+
+    monkeypatch.setattr(cog_module, "ModCaseStore", make_store)
     monkeypatch.setattr(cog_module, "now", lambda: NOW)
     bot = FakeBot(db=Named())
     guild = FakeGuild(log=log)
     moderator = FakeMember(60, name="Mod", position=5, log=log)
-    return Named(bot=bot, cases=cases, guild=guild, moderator=moderator, log=log)
+    return Named(bot=bot, cases=cases, guild=guild, moderator=moderator, log=log, dbs=dbs)
 
 
 def ctx_for(world: Any, *, permissions: discord.Permissions = ALL) -> StubContext:
@@ -916,3 +922,237 @@ def test_the_ban_cache_forgets_its_oldest_server_when_full(
         asyncio.run(cog._banned(guild))
 
     assert list(cog._ban_cache) == [2, 3]
+
+
+# ------------------------------------------------------------- mutation-killing details
+
+
+def german_ctx(world: Any, **kwargs: Any) -> StubContext:
+    ctx = ctx_for(world, **kwargs)
+    ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+    return ctx
+
+
+def german(click: Click) -> Click:
+    click.locale = discord.Locale.german
+    return click
+
+
+def test_the_stores_are_built_on_the_bots_own_database(world: Any) -> None:
+    run(world, ctx_for(world), "warn", FakeMember(50, log=world.log), "x")
+    world.guild.known[50] = FakeMember(50, log=world.log)
+    world.cases.pending = pending()
+    press(button_for(), Click(world))
+
+    assert world.dbs == [world.bot.db, world.bot.db]
+    run(world, ctx_for(world), "warn", FakeMember(50, log=world.log), "x")
+    assert world.dbs[-1] is world.bot.db
+
+
+def test_the_settings_are_read_for_the_servers_own_id(world: Any) -> None:
+    class Spy(FakeSettingsCache):
+        def __init__(self) -> None:
+            super().__init__(GuildSettings(11))
+            self.asked: list[int] = []
+
+        async def get(self, guild_id: int) -> GuildSettings:
+            self.asked.append(guild_id)
+            return await super().get(guild_id)
+
+    spy = Spy()
+    world.bot.guild_settings = spy
+    run(world, ctx_for(world), "warn", FakeMember(50, log=world.log), "x")
+    world.guild.known[50] = FakeMember(50, log=world.log)
+    world.cases.pending = pending()
+    press(button_for(), Click(world))
+
+    assert spy.asked == [11, 11]
+
+
+def test_without_a_settings_cache_the_defaults_apply(world: Any) -> None:
+    world.bot.guild_settings = None
+
+    settings = asyncio.run(cog_module.settings_of(cast("Any", world.bot), 11))
+
+    assert settings == GuildSettings(11)
+    assert settings.guild_id == 11
+
+
+def test_the_dm_setting_applies_to_the_commands_that_act_at_once(world: Any) -> None:
+    world.bot.guild_settings = FakeSettingsCache(GuildSettings(11, mod_dm=False))
+    target = FakeMember(50, log=world.log)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "warn", target, "x")
+
+    assert target.sent == []
+    assert text(ctx).endswith("(They were not messaged: this server turned that off.)")
+
+
+def test_a_ban_of_someone_who_is_not_in_the_server_still_cannot_target_the_owner(
+    world: Any,
+) -> None:
+    owner = FakeUser(1)  # the server's owner, resolved as a plain user
+    ctx = ctx_for(world)
+
+    run(world, ctx, "ban", owner, "x", None, 0)
+
+    assert text(ctx) == "You can't do that to the server's owner."
+
+
+def test_the_commands_log_one_audit_record_with_the_action_name(
+    world: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    world.guild.known[50] = FakeMember(50, log=world.log)
+    world.cases.pending = pending()
+    with caplog.at_level("INFO", logger="aha.audit"):
+        run(world, ctx_for(world), "warn", FakeMember(50, log=world.log), "x")
+        press(button_for(), Click(world))
+
+    records = [r for r in caplog.records if r.name == "aha.audit"]
+    assert [r.message for r in records] == ["Moderation action taken"] * 2
+    assert [(r.__dict__["event"], r.__dict__["moderation"]) for r in records] == [
+        ("moderation.action", "warn"),
+        ("moderation.action", "kick"),
+    ]
+
+
+def test_the_press_checks_the_moderator_who_asked_passes(world: Any) -> None:
+    allowed = asyncio.run(button_for().interaction_check(as_interaction(Click(world))))
+
+    assert allowed is True
+
+
+def test_the_confirmation_is_in_the_moderators_language_from_prompt_to_click(
+    world: Any,
+) -> None:
+    ctx = german_ctx(world)
+    run(world, ctx, "kick", FakeMember(50, log=world.log), "Spam")
+    ((_, kwargs),) = ctx.replies
+    assert text(ctx) == "<@50> vom Server kicken? Die Person kann wieder beitreten.\nGrund: Spam"
+    (button,) = kwargs["view"].children
+    assert button.item.label == "Bestätigen"
+
+    world.guild.known[50] = FakeMember(50, log=world.log)
+    world.cases.pending = pending()
+    click = german(Click(world))
+    press(button_for(locale="de"), click)
+    assert said(click) == "Fall #1: <@50> gekickt. (Die Person wurde benachrichtigt.)"
+
+
+def test_every_refusal_on_the_way_speaks_german(world: Any) -> None:
+    ctx = german_ctx(world)
+    run(world, ctx, "kick", FakeMember(50, log=world.log), "")
+    assert text(ctx).startswith("Für Kick, Bann und Softban ist ein Grund nötig")
+
+    ctx = german_ctx(world)
+    run(world, ctx, "timeout", FakeMember(50, log=world.log), "soon", "")
+    assert text(ctx) == "Gib eine Dauer wie `30m`, `2h` oder `7d` an, von 1 Minute(n) bis 28 Tagen."
+
+    world.bot.db = None
+    ctx = german_ctx(world)
+    run(world, ctx, "warn", FakeMember(50), "")
+    assert (
+        text(ctx) == "Moderation braucht einen Server und eine Datenbank; hier ist beides nicht da."
+    )
+
+
+def test_every_failure_of_the_click_speaks_german(world: Any) -> None:
+    world.bot.db = None
+    click = german(Click(world))
+    press(button_for(), click)
+    assert said(click).startswith("Moderation braucht einen Server")
+    world.bot.db = Named()
+
+    world.cases.pending = None
+    click = german(Click(world))
+    press(button_for(), click)
+    assert refused_quietly(click).startswith("Diese Bestätigung ist abgelaufen")
+
+    world.cases.pending = pending(action="ban")
+    click = german(Click(world))
+    press(button_for(action="ban"), click)
+    assert said(click).startswith("Discord kennt die Person nicht")
+
+    world.guild.known[50] = FakeMember(50, position=7, log=world.log)
+    world.cases.pending = pending()
+    click = german(Click(world))
+    press(button_for(), click)
+    assert said(click).startswith("Das kannst du bei niemandem tun")
+
+    other = german(Click(world))
+    other.user = FakeMember(61)
+    assert asyncio.run(button_for().interaction_check(as_interaction(other))) is False
+    assert other.sent[0][1] == "Diese Bestätigung gehört dir nicht."
+
+
+def test_a_summary_in_german_covers_the_error_dm_note_and_warning() -> None:
+    sent = summary(Outcome(None, "delivered", error="mod.error.failed"), "ban", 50, "de")
+    assert sent.description == (
+        "Discord konnte das gerade nicht tun. Es wurde nichts aufgezeichnet; versuche es erneut. "
+        "Die Person war schon benachrichtigt worden."
+    )
+    warned = summary(
+        Outcome(make_case(case_no=2), "none", warning="mod.warning.softban_stuck"), "ban", 50, "de"
+    )
+    assert warned.description == (
+        "Fall #2: <@50> gebannt.\nDer Bann ging durch, das Entbannen schlug fehl, die Person "
+        "bleibt also gebannt. Heb ihn mit `/unban` auf."
+    )
+
+
+def test_the_error_note_is_added_to_the_error_not_in_its_place() -> None:
+    sent = summary(Outcome(None, "delivered", error="mod.error.forbidden"), "ban", 50, "en-US")
+
+    assert sent.description == (
+        "Discord refused: Aha lacks the permission or its role is too low. `/modsetup` shows what "
+        "is missing. They had already been messaged."
+    )
+
+
+def test_the_ban_list_is_asked_for_up_to_a_thousand_entries(world: Any) -> None:
+    world.guild.ban_entries = [entry(5001, "Alice")]
+    cog = Moderation(cast("Any", world.bot))
+    interaction: Any = StubInteraction()
+    interaction.guild = world.guild
+    interaction.permissions = discord.Permissions(ban_members=True)
+
+    asyncio.run(cast("Any", cog).unban_autocomplete(interaction, "a"))
+
+    assert world.guild.bans_calls == [{"limit": 1000}]
+
+
+def test_the_ban_list_is_stale_exactly_at_its_age_limit(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticks = iter([100.0, 115.0, 115.0])
+    monkeypatch.setattr(cog_module, "monotonic", lambda: next(ticks))
+    world.guild.ban_entries = [entry(5001, "Alice")]
+    cog = Moderation(cast("Any", world.bot))
+    interaction: Any = StubInteraction()
+    interaction.guild = world.guild
+    interaction.permissions = discord.Permissions(ban_members=True)
+
+    asyncio.run(cast("Any", cog).unban_autocomplete(interaction, "a"))
+    asyncio.run(cast("Any", cog).unban_autocomplete(interaction, "a"))
+
+    assert len(world.guild.bans_calls) == 2
+
+
+def test_the_job_handler_uses_the_bots_database_and_the_cog_keeps_its_bot(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Quiet:
+        def __init__(self, store: Any) -> None:
+            pass
+
+        async def end_temporary_ban(self, job: Job, http: Any) -> None:
+            pass
+
+    monkeypatch.setattr(cog_module, "Sanctions", Quiet)
+    job = Job(5, UNBAN_KIND, datetime.now(UTC), 50, 11, {"case_no": 1}, 1)
+    asyncio.run(Moderation(cast("Any", world.bot)).end_ban(job))
+    asyncio.run(moderation_setup(cast("Any", world.bot)))
+
+    assert world.dbs == [world.bot.db]
+    assert world.bot.cogs[0].bot is world.bot

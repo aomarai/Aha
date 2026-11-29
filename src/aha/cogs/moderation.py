@@ -27,6 +27,7 @@ from aha import embeds, modperms
 from aha.bot import AhaBot
 from aha.commands import hybrid_command
 from aha.components import require_invoker
+from aha.db import Database
 from aha.durations import DurationError, parse_duration
 from aha.guildsettings_store import GuildSettings
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
@@ -261,7 +262,7 @@ class Moderation(commands.Cog):
         action: str,
         target: discord.abc.Snowflake,
         reason: str,
-    ) -> tuple[GuildSettings, discord.abc.Snowflake] | None:
+    ) -> tuple[GuildSettings, discord.abc.Snowflake, discord.Guild, Database] | None:
         """Defer, then refuse (privately) what may not happen; the settings and target if it may.
 
         A prefix command resolves a ``User`` even for a member, so a member is fetched here (the
@@ -285,7 +286,7 @@ class Moderation(commands.Cog):
             message = t(refused.key, locale, permission=refused.detail)
             await reply(ctx, embed=embeds.error(message), ephemeral=True)
             return None
-        return settings, target
+        return settings, target, guild, self.bot.db
 
     async def _run(
         self,
@@ -300,12 +301,11 @@ class Moderation(commands.Cog):
         """Check, then either ask for confirmation or act at once."""
         reason = clip_reason(reason)
         begun = await self._begin(ctx, action, target, reason)
-        guild = ctx.guild
-        if begun is None or guild is None or self.bot.db is None:
+        if begun is None:
             return
-        settings, target = begun
+        settings, target, guild, database = begun
         locale = locale_of(ctx)
-        cases = ModCaseStore(self.bot.db)
+        cases = ModCaseStore(database)
         if action in DESTRUCTIVE:
             nonce = await cases.create_pending(
                 guild.id,
@@ -335,7 +335,6 @@ class Moderation(commands.Cog):
             locale=locale,
             now=utcnow(),
             duration=duration,
-            delete_seconds=delete_seconds,
             dm_enabled=settings.mod_dm,
         )
         audit.info(
@@ -356,8 +355,8 @@ class Moderation(commands.Cog):
             message = t(
                 "mod.bad_duration",
                 locale_of(ctx),
-                low=int(low.total_seconds() // 60),
-                high=int(high.total_seconds() // 86400),
+                low=int(low.total_seconds()) // 60,
+                high=int(high.total_seconds()) // 86400,
             )
             await reply(ctx, embed=embeds.error(message), ephemeral=True)
         return length
