@@ -79,6 +79,16 @@ grants View Channel, Send Messages, Embed Links and Read Message History:
 https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot+applications.commands&permissions=84992
 ```
 
+To use the moderation commands, invite with these permissions instead (the value is checked against
+`aha.modperms` by a test): Kick, Ban and Moderate Members, View Audit Log, Manage Messages,
+Nicknames, Roles and Channels, plus Manage Server, which only AutoMod, bulk ban and lockdown need.
+You can also add them later: `/modsetup` lists what is missing and links to a re-authorisation that
+asks for exactly that.
+
+```
+https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot+applications.commands&permissions=1099914374326
+```
+
 Check it is alive with `/ping`. For instant command updates while developing, set `DEV_GUILD_ID` to
 your test server's ID.
 

@@ -6,6 +6,13 @@ for how a release is cut.
 
 ## [Unreleased]
 
+### Added
+- `/modsetup` (Manage Server): which permissions Aha holds for moderation, which roles sit above
+  Aha's own, and a link that re-authorises Aha with exactly the missing permissions (#230).
+- `aha.modperms`: the permission and hierarchy rules every moderation command will share. Aha checks
+  the invoker's role against the target's itself, because Discord checks only the bot's (#230).
+- A moderation invite link in the README (permissions computed from the same table).
+
 ## [0.4.0] - 2026-11-29
 
 Data protection (#223). Migrations 0008 and 0009 apply on upgrade (`aha migrate` runs first); no new

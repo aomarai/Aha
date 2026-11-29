@@ -1,0 +1,243 @@
+"""``/modsetup``: permission checklist, role order and the re-authorisation link (#230)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, cast
+from urllib.parse import parse_qs, urlparse
+
+import discord
+import pytest
+from discord.ext import commands
+
+from aha import modperms
+from aha.cogs import modsetup
+from aha.cogs.modsetup import MAX_ROLES, ModSetup, roles_above
+from aha.cogs.modsetup import setup as modsetup_setup
+from tests.helpers import Named, StubContext, as_context, http_error
+
+
+class Role:
+    def __init__(self, role_id: int, position: int, *, default: bool = False) -> None:
+        self.id = role_id
+        self.position = position
+        self.mention = f"<@&{role_id}>"
+        self._default = default
+
+    def is_default(self) -> bool:
+        return self._default
+
+
+class FakeBot:
+    def __init__(self, counts: Any = None, application_id: int | None = 555) -> None:
+        self.application_id = application_id
+        self.cogs: list[Any] = []
+        self.requests: list[Any] = []
+        self.counts = counts
+        outer = self
+
+        class Http:
+            async def request(self, route: Any) -> Any:
+                outer.requests.append(route)
+                if isinstance(outer.counts, Exception):
+                    raise outer.counts
+                return outer.counts
+
+        self.http = Http()
+
+    async def add_cog(self, cog: Any) -> None:
+        self.cogs.append(cog)
+
+
+def _guild(permissions: discord.Permissions, roles: list[Role], top: int = 5) -> Any:
+    me = Named(guild_permissions=permissions, top_role=Role(900, top))
+    return Named(id=11, me=me, roles=roles)
+
+
+def _ctx(guild: Any, *, manage_guild: bool = True) -> StubContext:
+    ctx = StubContext()
+    ctx.guild = guild
+    ctx.permissions = discord.Permissions(manage_guild=manage_guild)
+    return ctx
+
+
+def run(cog: ModSetup, ctx: StubContext) -> None:
+    asyncio.run(cast("Any", cog.modsetup.callback)(cog, as_context(ctx)))
+
+
+def _embed(ctx: StubContext) -> discord.Embed:
+    ((_, kwargs),) = ctx.replies
+    assert kwargs["ephemeral"] is True
+    return cast("discord.Embed", kwargs["embed"])
+
+
+def test_roles_above_lists_populated_roles_over_aha_highest_first() -> None:
+    roles = cast(
+        "list[discord.Role]",
+        [
+            Role(1, 0, default=True),
+            Role(2, 3),
+            Role(3, 7),
+            Role(4, 9),
+            Role(5, 8),
+            Role(6, 5),
+        ],
+    )
+
+    above = roles_above(roles, 5, {1: 9, 2: 9, 3: 2, 4: 1, 5: 0, 6: 4})
+
+    assert [role.id for role in above] == [4, 3]
+
+
+def test_a_missing_role_count_means_no_members() -> None:
+    roles = cast("list[discord.Role]", [Role(3, 7)])
+
+    assert roles_above(roles, 5, {}) == []
+
+
+def test_a_server_with_every_permission_gets_a_clean_report() -> None:
+    bot = FakeBot(counts={"3": 1})
+    guild = _guild(modperms.invite_permissions(), [Role(3, 4)])
+    ctx = _ctx(guild)
+
+    run(ModSetup(cast("Any", bot)), ctx)
+
+    embed = _embed(ctx)
+    assert ctx.deferred == [True]
+    assert embed.title == "Moderation setup"
+    assert embed.description is not None
+    assert "holds every permission" in embed.description
+    assert "authorize" not in embed.description
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["Core moderation"] == (
+        "✅ Kick Members\n✅ Ban Members\n✅ Moderate Members\n✅ View Audit Log"
+    )
+    assert fields["Role order"] is not None
+    assert fields["Role order"].startswith("Aha's role is above every role")
+    assert [route.url for route in bot.requests] == [
+        "https://discord.com/api/v10/guilds/11/roles/member-counts"
+    ]
+
+
+def test_missing_permissions_are_marked_and_linked() -> None:
+    held = discord.Permissions(kick_members=True, manage_messages=True)
+    ctx = _ctx(_guild(held, []))
+
+    run(ModSetup(cast("Any", FakeBot(counts={}))), ctx)
+
+    embed = _embed(ctx)
+    fields = {field.name: field.value for field in embed.fields}
+    assert fields["Core moderation"] == (
+        "✅ Kick Members\n❌ Ban Members\n❌ Moderate Members\n❌ View Audit Log"
+    )
+    assert fields["Message clean-up"] == "✅ Manage Messages"
+    assert fields["Roles"] == "❌ Manage Roles"
+    assert embed.description is not None
+    link = embed.description.split("](")[1].split(")")[0]
+    query = parse_qs(urlparse(link).query)
+    assert query["client_id"] == ["555"]
+    assert query["guild_id"] == ["11"]
+    assert query["disable_guild_select"] == ["true"]
+    # Everything Aha holds is kept, and everything moderation uses is asked for.
+    asked = discord.Permissions(int(query["permissions"][0]))
+    assert held.is_subset(asked)
+    assert modperms.invite_permissions().is_subset(asked)
+    assert "holds every permission" not in embed.description
+
+
+def test_no_link_without_an_application_id() -> None:
+    ctx = _ctx(_guild(discord.Permissions.none(), []))
+
+    run(ModSetup(cast("Any", FakeBot(counts={}, application_id=None))), ctx)
+
+    description = _embed(ctx).description
+    assert description is not None
+    assert "](" not in description
+    assert "holds every permission" not in description
+
+
+def test_roles_above_aha_are_named() -> None:
+    roles = [Role(1, 0, default=True), Role(3, 9), Role(4, 4)]
+    ctx = _ctx(_guild(modperms.invite_permissions(), roles))
+
+    run(ModSetup(cast("Any", FakeBot(counts={"1": 50, "3": 2, "4": 3}))), ctx)
+
+    value = {field.name: field.value for field in _embed(ctx).fields}["Role order"]
+    assert value == (
+        "Aha's highest role is <@&900>. It cannot act on members who hold these roles, because "
+        "Discord only lets a bot act on members below its own role. Move Aha's role above them in "
+        "Server Settings → Roles:\n<@&3>"
+    )
+
+
+def test_a_long_role_list_is_cut() -> None:
+    roles = [Role(100 + i, 10 + i) for i in range(MAX_ROLES + 3)]
+    counts = {str(role.id): 1 for role in roles}
+    ctx = _ctx(_guild(modperms.invite_permissions(), roles))
+
+    run(ModSetup(cast("Any", FakeBot(counts=counts))), ctx)
+
+    value = {field.name: field.value for field in _embed(ctx).fields}["Role order"]
+    assert value is not None
+    assert value.count("<@&1") == MAX_ROLES  # the highest ten, nearest first
+    assert "<@&112>\n<@&111>" in value
+    assert "<@&102>" not in value
+    assert value.endswith("\n…and 3 more")
+
+
+@pytest.mark.parametrize(
+    "counts", [http_error(), "nonsense", {"x": "y"}, None], ids=["http", "str", "keys", "none"]
+)
+def test_unknown_member_counts_are_reported_not_guessed(
+    counts: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    ctx = _ctx(_guild(modperms.invite_permissions(), [Role(3, 9)]))
+
+    with caplog.at_level("WARNING", logger="aha.cogs.modsetup"):
+        run(ModSetup(cast("Any", FakeBot(counts=counts))), ctx)
+
+    value = {field.name: field.value for field in _embed(ctx).fields}["Role order"]
+    assert (
+        value
+        == "Discord would not say which roles have members, so the role order was not checked."
+    )
+    assert caplog.messages in (
+        ["Could not read role member counts"],
+        ["Unexpected role member counts payload"],
+    )
+
+
+def test_it_needs_manage_server_even_if_discord_showed_the_command() -> None:
+    ctx = _ctx(_guild(modperms.invite_permissions(), []), manage_guild=False)
+    bot = FakeBot(counts={})
+
+    run(ModSetup(cast("Any", bot)), ctx)
+
+    ((_, kwargs),) = ctx.replies
+    assert kwargs["embed"].description == "You need the Manage Server permission to run this."
+    assert kwargs["ephemeral"] is True
+    assert bot.requests == []
+    assert ctx.deferred == []
+
+
+def test_outside_a_server_it_says_so() -> None:
+    ctx = _ctx(None)
+
+    run(ModSetup(cast("Any", FakeBot())), ctx)
+
+    ((_, kwargs),) = ctx.replies
+    assert kwargs["embed"].description == "This only works inside a server."
+
+
+def test_the_command_is_admin_only_and_registered() -> None:
+    command = ModSetup.modsetup
+    assert command.extras["category"] == "Admin"
+    assert isinstance(command, commands.HybridCommand)
+    assert command.app_command is not None
+    assert command.app_command.default_permissions == discord.Permissions(manage_guild=True)
+    assert command.app_command.guild_only is True
+
+    bot = FakeBot()
+    asyncio.run(modsetup_setup(cast("Any", bot)))
+    assert [type(cog) for cog in bot.cogs] == [ModSetup]
+    assert modsetup.MAX_ROLES == 10
