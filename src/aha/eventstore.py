@@ -345,6 +345,32 @@ class EventStore:
             )
         return result.rsplit(" ", 1)[-1] == "1"
 
+    #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
+    EXPORTS = frozenset({"events", "event_rsvps"})
+
+    async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
+        """The events a user hosts and their own answers, for ``/mydata``.
+
+        Other people's answers to an event the user hosts are not included: they are data about
+        those people, not about the user.
+        """
+        async with self._db.acquire() as conn:
+            hosted = await conn.fetch(
+                "SELECT id, guild_id, channel_id, title, description, starts_at, status, "
+                "created_at FROM events WHERE host_id = $1 ORDER BY starts_at, id",
+                user_id,
+            )
+            answers = await conn.fetch(
+                "SELECT r.event_id, e.guild_id, r.response, r.guests, r.note, r.updated_at "
+                "FROM event_rsvps r JOIN events e ON e.id = r.event_id WHERE r.user_id = $1 "
+                "ORDER BY r.event_id",
+                user_id,
+            )
+        return {
+            "events": [dict(row) for row in hosted],
+            "event_rsvps": [dict(row) for row in answers],
+        }
+
     async def purge_user(self, user_id: int) -> int:
         """Delete a user's answers and the events they host (privacy deletion)."""
         async with self._db.acquire() as conn, conn.transaction():

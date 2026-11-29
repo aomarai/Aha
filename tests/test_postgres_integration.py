@@ -22,6 +22,7 @@ import pytest
 import pytest_asyncio
 
 from aha import dbmigrate
+from aha.dataexport import EXPORTERS, collect, render
 from aha.db import Database
 from aha.dbmigrate import (
     Migration,
@@ -32,6 +33,7 @@ from aha.dbmigrate import (
     status,
 )
 from aha.eventstore import EventLimitError, EventStore
+from aha.exportstore import ExportStore
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
 from aha.identify import IdentifyCoordinator
 from aha.jobstore import JobStore
@@ -493,9 +495,12 @@ async def test_forgetme_removes_every_row_belonging_to_the_user(
     hosted = await _event(events, host_id=7)  # their event goes
     theirs = await _event(events, host_id=8)
     await events.set_rsvp(theirs, 7, "going")  # their answer goes, the event stays
-    result = await purge_user(store, settings_store, usage, shows, queue, events, 7)
+    exports = ExportStore(store._db)
+    assert await exports.claim(7, 3600) is None and await exports.claim(8, 3600) is None
+    result = await purge_user(store, settings_store, usage, shows, queue, events, exports, 7)
 
-    assert result == UserPurge(jobs=2, settings=2, usage=1, shows=0, tracks=1, events=2)
+    assert result == UserPurge(jobs=2, settings=2, usage=1, shows=0, tracks=1, events=2, exports=1)
+    assert await exports.claim(8, 3600) is not None  # the other user's slot is still taken
     assert await events.get(hosted) is None and await events.get(theirs) is not None
     assert await usage.consume(8, 1) is None  # the other user's counter survived
     assert await store.count("reminder", 7) == 0
@@ -1279,3 +1284,111 @@ async def test_an_open_event_whose_job_is_gone_can_still_be_cancelled_and_purged
     assert cancelled is not None and cancelled.status == "cancelled"
     assert await events.purge_guild(2) == 1  # no job to delete, the event still goes
     assert await events.get(other) is None
+
+
+async def test_the_export_slot_is_granted_once_per_interval_even_when_pods_race(
+    store: JobStore,
+) -> None:
+    exports = ExportStore(store._db)
+
+    results = await asyncio.gather(*(exports.claim(7, 3600) for _ in range(8)))
+
+    assert results.count(None) == 1  # exactly one pod got the slot
+    waits = [r for r in results if r is not None]
+    assert len(waits) == 7 and all(3590 <= wait <= 3600 for wait in waits)
+    assert await exports.claim(8, 3600) is None  # another user has their own slot
+
+
+async def test_the_export_slot_can_be_released_expires_and_is_forgotten(store: JobStore) -> None:
+    exports = ExportStore(store._db)
+    assert await exports.claim(7, 3600) is None
+
+    await exports.release(7)
+    assert await exports.claim(7, 3600) is None  # released: free again
+
+    async with store._db.acquire() as conn:
+        await conn.execute("UPDATE data_exports SET last_at = now() - interval '2 hours'")
+    assert await exports.claim(7, 3600) is None  # expired: free again
+    assert await exports.purge_user(7) == 1
+    assert await exports.purge_user(7) == 0
+
+
+async def test_the_sweep_deletes_export_records_older_than_a_day(store: JobStore) -> None:
+    exports = ExportStore(store._db)
+    async with store._db.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO data_exports (user_id, last_at) VALUES "
+            "(1, now() - interval '25 hours'), (2, now() - interval '25 hours'), "
+            "(3, now() - interval '23 hours')"
+        )
+
+    assert await exports.sweep(1) == 1
+    assert await exports.sweep(10) == 1
+    assert await exports.sweep(10) == 0
+    async with store._db.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id FROM data_exports")
+    assert [r["user_id"] for r in rows] == [3]
+
+
+async def test_mydata_exports_every_user_table_for_that_user_and_nobody_else(
+    store: JobStore, settings_store: GuildSettingsStore
+) -> None:
+    from aha.privacy import USER_TABLES
+
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    db = store._db
+    await store.enqueue("reminder", soon, user_id=7, guild_id=1, payload={"text": "tea"})
+    await store.enqueue("reminder", soon, user_id=8, payload={"text": "not yours"})
+    await settings_store.set_log_channel(1, 5, by=7)
+    await settings_store.disable(3, "roll", by=8)
+    usage = UsageStore(db)
+    await usage.consume(7, 10)
+    await usage.consume(8, 10)
+    shows = ShowStore(db)
+    for user in (7, 8):
+        await shows.add(
+            user_id=user,
+            guild_id=None,
+            channel_id=None,
+            show_id=1,
+            show_name="Show",
+            lead_seconds=0,
+            locale="en-US",
+            run_at=soon,
+            payload={},
+            limit=5,
+        )
+    queue = QueueStore(db)
+    for user in (7, 8):
+        await queue.add(
+            1, video_id="dQw4w9WgXcQ", title="song", length_ms=1, requester_id=user, limit=5
+        )
+    events = EventStore(db)
+    mine = await _event(events, host_id=7, title="Mine")
+    theirs = await _event(events, guild_id=2, host_id=8, title="Theirs")
+    await events.set_rsvp(mine, 8, "going", note="a stranger's answer")
+    await events.set_rsvp(theirs, 7, "going", note="perhaps")
+    exports = ExportStore(db)
+    await exports.claim(7, 3600)
+
+    export = await collect([cls(db) for cls in EXPORTERS], 7)
+
+    assert set(export.tables) == USER_TABLES  # a table with no exporter would fail here
+    assert [(r["kind"], r["guild_id"], r["payload"]) for r in export.tables["scheduled_jobs"]] == [
+        ("reminder", 1, {"text": "tea"})
+    ]
+    assert [r["guild_id"] for r in export.tables["guild_settings"]] == [1]
+    assert [r["used"] for r in export.tables["summarize_usage"]] == [1]
+    assert [r["show_name"] for r in export.tables["show_subscriptions"]] == ["Show"]
+    assert [r["title"] for r in export.tables["voice_queue"]] == ["song"]
+    assert [r["title"] for r in export.tables["events"]] == ["Mine"]
+    assert [(r["guild_id"], r["response"], r["note"]) for r in export.tables["event_rsvps"]] == [
+        (2, "going", "perhaps")
+    ]  # not the stranger's answer to the event they host
+    assert len(export.tables["data_exports"]) == 1
+    assert (export.rows, export.servers) == (8, 2)
+    (document,) = render(export, 7, datetime(2030, 1, 1, tzinfo=UTC), 10_000_000)
+    parsed = json.loads(document)
+    assert parsed["user_id"] == "7" and parsed["schema"] == 1
+    assert set(parsed["tables"]["show_subscriptions"]) == {"none"}
+    assert "not yours" not in document.decode() and "stranger" not in document.decode()

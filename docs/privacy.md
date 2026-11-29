@@ -22,6 +22,7 @@ your own copy, **you** are the operator of that copy, and this describes what th
 | Events (`/event`) | to let people sign up for an event and remind those who did | For an event: the server and channel id, the host's user id, the title, description, start time, your language and one scheduled job. For each answer: the user id, going, maybe or can't, the guests and the note you typed (a note is shown to everyone who can see the event). **Kept until a week after the event starts, or until the host cancels it and the week passes**; `/forgetme` deletes your answers and the events you host at once, and a departed server's events are deleted after 30 days. |
 | Music (`/play`, `/queue`) | to play the YouTube video you link, and keep the queue across restarts | The video id, its title and length, your user id and the server id are stored **until the track has played, been skipped or removed, or the queue is stopped** (`/forgetme` deletes the tracks you queued; a departed server's queue is deleted after 30 days). The video id is sent to the bot's own audio server, which fetches the audio from YouTube (YouTube sees requests from the bot's address for the videos people play). Logs keep the video id, never your command text. |
 | Voice (`/join`, `/leave`) | to join your voice channel and leave when nobody is listening | Discord tells the bot who is in which voice channel (a non-privileged "voice states" event). It is held **in memory only** while the bot runs, never stored. The bot joins deafened: it never receives or records audio. |
+| Data export (`/mydata`) | to limit how often you can export your data | The time of your last export, **deleted a day later** by the daily clean-up and at once by `/forgetme`. The export itself is built in memory, sent only to you and never stored or logged. |
 | Polls and reactions | `/poll` creates a native Discord poll; "Count reactions" reads a message's reaction counts | **Discord** stores polls and votes, not Aha. |
 
 Aha does **not** store the text of your commands, your messages, or any profile. It sends nothing to
@@ -54,6 +55,14 @@ without doing so. The rules behind this are in [data-rules.md](data-rules.md).
 
 ## Your choices
 
+- **Get a copy of your data**: run `/mydata`. Aha replies, visible only to you, with a JSON file
+  holding every row it stores about you, grouped by table and then by server (`none` for rows that
+  belong to no server, such as a direct-message show reminder). It works in direct messages too, and
+  can be used once an hour. The file has `schema` (the layout version, now `1`), `generated_at`,
+  `user_id` and `tables`; a very large export is split into several files that each repeat the
+  header and add `part` and `parts`. Times are ISO 8601 in UTC, and ids too large for JavaScript
+  numbers are strings. It does not include other people's answers to an event you host, and what
+  Discord itself stores is not Aha's to export.
 - **Delete your data**: run `/forgetme` and press the confirm button (it expires after 5 minutes).
   It deletes your pending reminders, the shows you follow and any other scheduled jobs, and removes your id from server
   settings you changed (the settings stay with the server). Log lines are not in the database; ask
