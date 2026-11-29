@@ -1474,6 +1474,7 @@ async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_s
     }
     assert "private" not in json.dumps(exported.tables, default=str)  # no reminder text
     assert [r["user_id"] for r in exported.tables["event_rsvps"]] == [8]
+    assert all("user_id" not in row for row in exported.tables["scheduled_jobs"])
     assert {r["guild_id"] for rows in exported.tables.values() for r in rows} == {1}
 
     # one scope leaves everything else, and the other guild, alone
@@ -1483,6 +1484,16 @@ async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_s
     assert await guilddata.purge(stores, 1, "reminders") == 1
     assert (await _rows_for_guild(store, 1))["events"] == 1
     assert (await _rows_for_guild(store, 2))["voice_queue"] == 1
+
+    # events and shows take their own jobs with them, and nobody else's
+    jobs_before = (await _rows_for_guild(store, 1))["scheduled_jobs"]
+    assert await guilddata.purge(stores, 1, "events") == 1  # one event (its answer cascades)
+    assert (await _rows_for_guild(store, 1))["events"] == 0
+    assert (await _rows_for_guild(store, 1))["scheduled_jobs"] == jobs_before - 1  # the event's
+    assert await guilddata.purge(stores, 1, "shows") == 1
+    assert (await _rows_for_guild(store, 1))["show_subscriptions"] == 0
+    assert (await _rows_for_guild(store, 1))["scheduled_jobs"] == jobs_before - 2  # the show's
+    assert (await _rows_for_guild(store, 2))["events"] == 1  # the other server is untouched
 
 
 async def test_serverdata_all_leaves_no_row_of_any_guild_table_for_that_guild_only(

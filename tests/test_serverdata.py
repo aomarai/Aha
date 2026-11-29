@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import discord
 import pytest
+from discord.ext import commands
 
 from aha import dataexport, guilddata
 from aha.cogs import serverdata as sd
@@ -254,7 +255,8 @@ def test_the_command_metadata() -> None:
     assert command.qualified_name == "serverdata"
     assert command.extras["category"] == "Admin"
     assert command.cooldown is not None
-    assert (command.cooldown.rate, command.cooldown.per) == (1, 30)
+    assert (command.cooldown.rate, command.cooldown.per) == (1, 10)
+    assert command.cooldown.type == commands.BucketType.user  # a non-admin cannot lock admins out
     assert (DELETE_KIND, CONFIRM_WINDOW) == ("guild_data_delete", 60)
 
 

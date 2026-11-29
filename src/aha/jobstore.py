@@ -213,11 +213,12 @@ class JobStore:
     async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
         """A guild's jobs, for ``/serverdata export``.
 
-        Without the payload: a reminder's text is private to the person who set it.
+        Without the payload (a reminder's text is private to the person who set it) and without the
+        user id (which members have reminders is not the server's business).
         """
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT id, kind, run_at, user_id, guild_id FROM scheduled_jobs "
+                "SELECT id, kind, run_at, guild_id FROM scheduled_jobs "
                 "WHERE guild_id = $1 ORDER BY run_at, id",
                 guild_id,
             )

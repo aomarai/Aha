@@ -186,7 +186,7 @@ class ServerData(commands.Cog):
     )
     @app_commands.default_permissions(administrator=True)
     @commands.guild_only()
-    @commands.cooldown(1, 30, commands.BucketType.guild)
+    @commands.cooldown(1, 10, commands.BucketType.user)
     async def serverdata(
         self,
         ctx: commands.Context[commands.Bot],
