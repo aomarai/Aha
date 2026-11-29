@@ -47,7 +47,7 @@
     "countdown.past": "That time has already passed.",
     "countdown.default_title": "Countdown",
     "privacy.title": "Privacy",
-    "privacy.body": "Aha does **not** store your messages or the text of your commands. It keeps only what you ask it to: reminders you set (until delivered or cancelled) and, for server settings, the id of the admin who last changed them. `/forgetme` deletes it. Operational logs record who ran which command (IDs and option *names*, never values).\n\nRead the full policy: <{privacy_url}>\nTerms: <{terms_url}>",
+    "privacy.body": "Aha does **not** store your messages or the text of your commands. It keeps only what you ask it to: reminders you set (until delivered or cancelled) and, for server settings, the id of the admin who last changed them. `/mydata` gives you a copy and `/forgetme` deletes it. Operational logs record who ran which command (IDs and option *names*, never values).\n\nRead the full policy: <{privacy_url}>\nTerms: <{terms_url}>",
     "help.none": "No commands available.",
     "polls.no_reactions": "There are no reactions on that message.",
     "polls.bad_question": "The question must be 1 to {limit} characters long.",

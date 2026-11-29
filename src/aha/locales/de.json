@@ -47,7 +47,7 @@
     "countdown.past": "Dieser Zeitpunkt liegt bereits in der Vergangenheit.",
     "countdown.default_title": "Countdown",
     "privacy.title": "Datenschutz",
-    "privacy.body": "Aha speichert deine Nachrichten oder den Text deiner Befehle **nicht**. Es behält nur, worum du es bittest: Erinnerungen, die du setzt (bis sie zugestellt oder gelöscht werden), und bei Servereinstellungen die ID des Admins, der sie zuletzt geändert hat. `/forgetme` löscht das. Betriebsprotokolle halten fest, wer welchen Befehl ausgeführt hat (IDs und Optionsnamen, nie Werte).\n\nDie vollständige Datenschutzerklärung: <{privacy_url}>\nNutzungsbedingungen: <{terms_url}>",
+    "privacy.body": "Aha speichert deine Nachrichten oder den Text deiner Befehle **nicht**. Es behält nur, worum du es bittest: Erinnerungen, die du setzt (bis sie zugestellt oder gelöscht werden), und bei Servereinstellungen die ID des Admins, der sie zuletzt geändert hat. `/mydata` gibt dir eine Kopie, `/forgetme` löscht das. Betriebsprotokolle halten fest, wer welchen Befehl ausgeführt hat (IDs und Optionsnamen, nie Werte).\n\nDie vollständige Datenschutzerklärung: <{privacy_url}>\nNutzungsbedingungen: <{terms_url}>",
     "help.none": "Keine Befehle verfügbar.",
     "polls.no_reactions": "Diese Nachricht hat keine Reaktionen.",
     "polls.bad_question": "Die Frage muss 1 bis {limit} Zeichen lang sein.",
