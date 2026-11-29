@@ -39,6 +39,7 @@ GUILD_TABLES = frozenset(
         "mod_cases",
         "mod_case_counters",
         "mod_pending",
+        "mod_escalation_rules",
     }
 )
 

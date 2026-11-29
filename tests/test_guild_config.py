@@ -11,11 +11,13 @@ import discord
 import pytest
 
 from aha.cogs import config as config_module
-from aha.cogs.config import PURGE_DELAY, PURGE_KIND, Config
+from aha.cogs.config import PURGE_DELAY, PURGE_KIND, Config, EscalationModal
 from aha.cogs.config import setup as config_setup
 from aha.guildsettings import GuildSettings
 from aha.jobstore import Job
-from tests.helpers import Named, StubContext, as_context
+from aha.modcasestore import EscalationRule
+from tests.helpers import Named, StubContext, StubInteraction, as_context, as_interaction
+from tests.modfakes import FakeCases
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
 
@@ -39,6 +41,9 @@ class FakeSettings:
 
     async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
         self.calls.append(("retention", guild_id, days, by))
+
+    async def set_warn_expiry(self, guild_id: int, days: int, by: int) -> None:
+        self.calls.append(("expiry", guild_id, days, by))
 
     async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
         self.calls.append(("flag", guild_id, column, value, by))
@@ -157,7 +162,8 @@ def test_config_shows_the_defaults() -> None:
         "**Log channel:** not set\n**Disabled commands:** none\n**Summaries:** off\n"
         "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
         "**Reason required for kick and ban:** on\n**Mod log:** not set\n"
-        "**Record moderation done in Discord:** on"
+        "**Record moderation done in Discord:** on\n"
+        "**Warnings count for:** 90 days\n**Escalation:** off"
     )
     assert settings.calls == [("get", 11)]
 
@@ -176,7 +182,8 @@ def test_config_shows_what_is_set() -> None:
         == "**Log channel:** <#99>\n**Disabled commands:** `coin`, `roll`\n**Summaries:** off\n"
         "**Moderation cases kept:** 365 days\n**Message people when sanctioned:** on\n"
         "**Reason required for kick and ban:** on\n**Mod log:** not set\n"
-        "**Record moderation done in Discord:** on"
+        "**Record moderation done in Discord:** on\n"
+        "**Warnings count for:** 90 days\n**Escalation:** off"
     )
 
 
@@ -517,7 +524,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
         f"{channel}\n{disabled} `roll`\n**Zusammenfassungen:** aus\n"
         "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
         "**Grund bei Kick und Bann nötig:** an\n**Mod-Log:** nicht gesetzt\n"
-        "**Moderation in Discord erfassen:** an"
+        "**Moderation in Discord erfassen:** an\n"
+        "**Verwarnungen zählen:** 90 Tage\n**Eskalation:** aus"
     )
 
     cog = make(FakeSettings())
@@ -527,7 +535,8 @@ def test_config_speaks_german_to_a_german_client() -> None:
         f"{channel}\n{disabled} keine\n**Zusammenfassungen:** aus\n"
         "**Moderationsfälle werden aufbewahrt:** 365 Tage\n**Nachricht bei Sanktionen:** an\n"
         "**Grund bei Kick und Bann nötig:** an\n**Mod-Log:** nicht gesetzt\n"
-        "**Moderation in Discord erfassen:** an"
+        "**Moderation in Discord erfassen:** an\n"
+        "**Verwarnungen zählen:** 90 Tage\n**Eskalation:** aus"
     )
 
     cog = make(None)
@@ -599,7 +608,8 @@ def test_the_view_shows_when_summaries_are_on() -> None:
     assert text(ctx).endswith(
         "**Summaries:** on\n**Moderation cases kept:** 365 days\n"
         "**Message people when sanctioned:** on\n**Reason required for kick and ban:** on\n"
-        "**Mod log:** not set\n**Record moderation done in Discord:** on"
+        "**Mod log:** not set\n**Record moderation done in Discord:** on\n"
+        "**Warnings count for:** 90 days\n**Escalation:** off"
     )
 
 
@@ -837,7 +847,10 @@ def test_the_view_shows_a_configured_mod_log_and_a_capture_opt_out() -> None:
 
     asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
 
-    assert text(ctx).endswith("**Mod log:** <#55>\n**Record moderation done in Discord:** off")
+    assert text(ctx).endswith(
+        "**Mod log:** <#55>\n**Record moderation done in Discord:** off\n"
+        "**Warnings count for:** 90 days\n**Escalation:** off"
+    )
 
 
 def test_the_sanction_message_and_reason_settings_are_switched_on_and_off() -> None:
@@ -892,3 +905,339 @@ def test_anything_but_on_or_off_is_refused_for_the_moderation_switches() -> None
 
         assert settings.calls == []
         assert text(ctx) == "Say `on` or `off`."
+
+
+# ------------------------------------------------------------ warnings and escalation (#235)
+
+
+@pytest.mark.parametrize(("typed", "days"), [("90", 90), ("90d", 90), (" 7 ", 7), ("365D", 365)])
+def test_warnings_can_count_for_7_to_365_days(typed: str, days: int) -> None:
+    settings = FakeSettings()
+    cog = make(settings)
+    ctx = ctx_for(cast("Any", cog.bot))
+
+    configure(cog, ctx, "warn-expiry", typed)
+
+    assert settings.calls == [("expiry", 11, days, 33)]
+    assert text(ctx) == f"Warnings now count as active for {days} days."
+
+
+@pytest.mark.parametrize(
+    "bad", ["6", "366", "0", "abc", "1.5", "1000", "d", "", "-7", "\u0669\u0660"]
+)
+def test_a_warning_time_outside_7_to_365_days_is_refused(bad: str) -> None:
+    settings = FakeSettings()
+    cog = make(settings)
+    ctx = ctx_for(cast("Any", cog.bot))
+
+    configure(cog, ctx, "warn-expiry", bad)
+
+    assert settings.calls == []
+    assert text(ctx) == "Give a number of days from 7 to 365, for example `90` or `90d`."
+
+
+def test_the_warning_time_answers_in_german() -> None:
+    cog = make(FakeSettings())
+    ctx = german(ctx_for(cast("Any", cog.bot)))
+
+    configure(cog, ctx, "warn-expiry", "30")
+
+    assert text(ctx) == "Verwarnungen zählen jetzt 30 Tage als aktiv."
+
+
+class Modals(StubContext):
+    """A slash invocation that can open a form."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened: list[Any] = []
+        outer = self
+
+        async def send_modal(modal: Any) -> None:
+            outer.opened.append(modal)
+
+        self.interaction = Named(
+            response=Named(send_modal=send_modal), locale=None, guild_locale=None
+        )
+
+
+def escalation_cog(rules: list[Any] | None = None) -> tuple[Config, FakeCases]:
+    store = FakeCases()
+    store.rules = rules or []
+    settings = FakeSettings()
+    cog = Config(cast("Any", FakeBot(settings)), cases=cast("Any", store))
+    return cog, store
+
+
+def test_configure_escalation_opens_the_form_with_the_current_rules() -> None:
+    cog, _ = escalation_cog([EscalationRule(3, "timeout", 3600), EscalationRule(5, "kick", None)])
+    ctx = Modals()
+    ctx.bot = cog.bot
+    ctx.guild = Named(id=11, get_channel=lambda cid: None)
+    ctx.permissions = discord.Permissions(manage_guild=True)
+
+    configure(cog, ctx, "escalation", "ignored")
+
+    (modal,) = ctx.opened
+    assert modal.title == "Escalation rules"
+    assert modal.guild_id == 11
+    assert modal.rules.default == "3 → timeout 1h\n5 → kick"
+    assert ctx.replies == []
+
+
+def test_the_form_starts_empty_when_escalation_is_off() -> None:
+    cog, _ = escalation_cog()
+    ctx = Modals()
+    ctx.bot = cog.bot
+    ctx.guild = Named(id=11, get_channel=lambda cid: None)
+
+    configure(cog, ctx, "escalation", "")
+
+    assert ctx.opened[0].rules.default is None
+    assert ctx.opened[0].rules.placeholder == "3 → timeout 1h\n5 → kick\n7 → ban 7d"
+
+
+def test_the_form_cannot_open_from_a_text_command_or_without_a_database() -> None:
+    cog, _ = escalation_cog()
+    ctx = ctx_for(cast("Any", cog.bot))  # no interaction: a prefix invocation
+    configure(cog, ctx, "escalation", "")
+    assert text(ctx) == "Server settings are not available: no database is configured."
+
+    bare = Config(cast("Any", FakeBot(FakeSettings())))
+    ctx = Modals()
+    ctx.bot = bare.bot
+    ctx.guild = Named(id=11, get_channel=lambda cid: None)
+    configure(bare, ctx, "escalation", "")
+    assert (
+        ctx.opened == []
+        and text(ctx) == "Server settings are not available: no database is configured."
+    )
+
+
+class Submit(StubInteraction):
+    def __init__(
+        self,
+        store: FakeCases,
+        *,
+        guild_id: int = 11,
+        manage: bool = True,
+        locale: discord.Locale | None = None,
+    ) -> None:
+        super().__init__(user_id=33)
+        self.locale = locale
+        self.client: Any = Named(db=Named())
+        self.guild: Any = Named(id=guild_id)
+        self.permissions = discord.Permissions(manage_guild=manage)
+        self.store = store
+
+
+def submit_rules(
+    monkeypatch: pytest.MonkeyPatch, store: FakeCases, rules: str, **kwargs: Any
+) -> Submit:
+    dbs: list[Any] = []
+
+    def make_store(db: Any) -> FakeCases:
+        dbs.append(db)
+        return store
+
+    monkeypatch.setattr(config_module, "ModCaseStore", make_store)
+    interaction = Submit(store, **kwargs)
+    modal = EscalationModal(11, "")
+    modal.rules._value = rules
+    asyncio.run(modal.on_submit(as_interaction(interaction)))
+    assert all(
+        db is interaction.client.db for db in dbs
+    )  # the store is built on the bot's database
+    return interaction
+
+
+def test_valid_rules_are_stored_and_shown_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeCases()
+
+    interaction = submit_rules(monkeypatch, store, "3 → timeout 1h\n7 -> ban 7d")
+
+    assert store.rules_set == [
+        [EscalationRule(3, "timeout", 3600), EscalationRule(7, "ban", 604800)]
+    ]
+    ((_, _, kwargs),) = interaction.sent
+    assert kwargs["ephemeral"] is True
+    assert kwargs["embed"].description == (
+        "Escalation is **on**. When a warning brings a member to one of these, Aha does it by "
+        "itself, but only if the moderator who warned could have done it:\n"
+        "3 → timeout 1h\n7 → ban 7d"
+    )
+
+
+def test_empty_rules_switch_escalation_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeCases()
+    store.rules = [EscalationRule(3, "kick", None)]
+
+    interaction = submit_rules(monkeypatch, store, "  ")
+
+    assert store.rules_set == [[]]
+    assert interaction.sent[0][2]["embed"].description == "Escalation is off."
+
+
+def test_bad_rules_change_nothing_and_name_the_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeCases()
+
+    interaction = submit_rules(monkeypatch, store, "3 → kick\n2 → ban")
+
+    assert store.rules_set == []
+    assert interaction.sent[0][2]["embed"].description == (
+        "Line 2: the number of warnings must be higher than on the line before."
+    )
+
+
+def test_a_form_from_another_server_or_without_manage_server_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for kwargs in ({"guild_id": 12}, {"manage": False}):
+        store = FakeCases()
+        interaction = submit_rules(monkeypatch, store, "3 → kick", **kwargs)
+        assert store.rules_set == []
+        assert (
+            interaction.sent[0][2]["embed"].description
+            == "Server settings are not available: no database is configured."
+        )
+        assert interaction.sent[0][2]["ephemeral"] is True
+
+
+def test_the_form_speaks_german(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeCases()
+    interaction = submit_rules(monkeypatch, store, "x", locale=discord.Locale.german)
+    assert interaction.sent[0][2]["embed"].description.startswith("Zeile 1: schreibe")
+
+    modal = EscalationModal(11, "", "de")
+    assert modal.title == "Eskalationsregeln"
+    assert cast("Any", modal.children[0]).text == "Eine Regel pro Zeile"
+
+
+def test_the_view_shows_how_many_rules_are_on() -> None:
+    cog, _ = escalation_cog([EscalationRule(3, "kick", None), EscalationRule(5, "ban", None)])
+    ctx = ctx_for(cast("Any", cog.bot))
+
+    asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
+
+    assert text(ctx).endswith("**Warnings count for:** 90 days\n**Escalation:** on (2 rule(s))")
+
+
+def make_modal(guild_id: int = 11, current: str = "", locale: str = "en-US") -> EscalationModal:
+    return EscalationModal(guild_id, current, locale)
+
+
+def test_the_rules_form_is_a_wide_optional_box_that_expires_in_ten_minutes() -> None:
+    modal = make_modal(current="3 → kick", locale="de")
+
+    assert modal.timeout == 600
+    assert modal.rules.style == discord.TextStyle.paragraph
+    assert modal.rules.max_length == 300 and modal.rules.required is False
+    assert modal.rules.default == "3 → kick"
+    assert modal.rules.placeholder == "3 → timeout 1h\n5 → kick\n7 → ban 7d"
+    (label,) = cast("Any", modal.children)
+    assert label.text == "Eine Regel pro Zeile" and label.component is modal.rules
+
+
+def test_an_empty_form_has_no_default_text() -> None:
+    assert make_modal().rules.default is None
+
+
+def refuse(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> tuple[Submit, FakeCases]:
+    store = FakeCases()
+    monkeypatch.setattr(config_module, "ModCaseStore", lambda db: store)
+    interaction = Submit(
+        store, **{k: v for k, v in kwargs.items() if k in ("guild_id", "manage", "locale")}
+    )
+    if kwargs.get("no_db"):
+        interaction.client = Named(db=None)
+    if kwargs.get("no_guild"):
+        interaction.guild = None
+    modal = make_modal()
+    modal.rules._value = "3 → kick"
+    asyncio.run(modal.on_submit(as_interaction(interaction)))
+    return interaction, store
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"no_db": True}, {"no_guild": True}, {"guild_id": 12}, {"manage": False}]
+)
+def test_each_reason_the_form_is_refused_is_enough_on_its_own(
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any]
+) -> None:
+    interaction, store = refuse(monkeypatch, locale=discord.Locale.german, **kwargs)
+
+    assert store.rules_set == []
+    ((_, _, sent),) = interaction.sent
+    assert sent["ephemeral"] is True
+    assert (
+        sent["embed"].description
+        == "Servereinstellungen sind nicht verfügbar: Es ist keine Datenbank konfiguriert."
+    )
+
+
+def test_every_answer_of_the_form_is_private_and_in_the_admins_language(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = FakeCases()
+    cases = (
+        (
+            "2 → kick\n1 → ban",
+            "Zeile 2: Die Zahl der Verwarnungen muss höher sein als in der Zeile davor.",
+        ),
+        ("", "Eskalation ist aus."),
+        ("3 → kick", "Eskalation ist **an**."),
+    )
+    for typed, expected in cases:
+        with caplog.at_level("INFO", logger="aha.audit"):
+            interaction = submit_rules(monkeypatch, store, typed, locale=discord.Locale.german)
+        ((_, _, sent),) = interaction.sent
+        assert sent["ephemeral"] is True
+        assert sent["embed"].description.startswith(expected)
+    assert store.rules_guild == [11, 11]  # the two valid submissions went to this server
+    records = [r for r in caplog.records if r.message == "Escalation rules changed"]
+    assert [(r.__dict__["event"], r.__dict__["rules"]) for r in records] == [
+        ("config.escalation", 0),
+        ("config.escalation", 1),
+    ]
+
+
+def test_an_emptied_form_clears_the_rules_even_when_it_started_with_some(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeCases()
+    monkeypatch.setattr(config_module, "ModCaseStore", lambda db: store)
+    interaction = Submit(store)
+    modal = make_modal(current="3 → kick")
+    modal.rules._value = ""
+
+    asyncio.run(modal.on_submit(as_interaction(interaction)))
+
+    assert store.rules_set == [[]]
+
+
+def test_the_view_and_the_form_ask_about_this_server_and_speak_german() -> None:
+    cog, store = escalation_cog([EscalationRule(3, "kick", None)])
+    ctx = german(ctx_for(cast("Any", cog.bot)))
+    asyncio.run(cast("Any", cog.config.callback)(cog, as_context(ctx)))
+    assert text(ctx).endswith("**Eskalation:** an (1 Regel(n))")
+    assert store.rules_asked == [11]
+
+    modals = Modals()
+    modals.bot = cog.bot
+    modals.guild = Named(id=11, get_channel=lambda cid: None)
+    modals.interaction = Named(
+        response=modals.interaction.response, locale=discord.Locale.german, guild_locale=None
+    )
+    configure(cog, modals, "escalation", "")
+    assert modals.opened[0].title == "Eskalationsregeln"
+    assert store.rules_asked == [11, 11]
+    assert modals.opened[0].rules.default == "3 → kick"
+
+
+def test_the_form_cannot_open_and_says_so_in_german() -> None:
+    cog = Config(cast("Any", FakeBot(FakeSettings())))  # no database, so no case store
+    ctx = german(ctx_for(cast("Any", cog.bot)))
+
+    configure(cog, ctx, "escalation", "")
+
+    assert text(ctx).startswith("Servereinstellungen sind nicht verfügbar")

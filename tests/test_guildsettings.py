@@ -31,6 +31,9 @@ class FakeBackend:
     async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
         self.calls.append(("retention", guild_id, days, by))
 
+    async def set_warn_expiry(self, guild_id: int, days: int, by: int) -> None:
+        self.calls.append(("expiry", guild_id, days, by))
+
     async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
         self.calls.append(("flag", guild_id, column, value, by))
 
@@ -119,6 +122,7 @@ def test_every_write_reaches_the_store_and_drops_the_cached_entry() -> None:
         (cache.set_mod_retention(5, 90, 7), ("retention", 5, 90, 7)),
         (cache.set_mod_flag(5, "mod_dm", False, 7), ("flag", 5, "mod_dm", False, 7)),
         (cache.set_mod_log_channel(5, 9, 7), ("modlog", 5, 9, 7)),
+        (cache.set_warn_expiry(5, 30, 7), ("expiry", 5, 30, 7)),
         (cache.disable(5, "roll", 7), ("disable", 5, "roll", 7)),
         (cache.enable(5, "roll", 7), ("enable", 5, "roll", 7)),
     ]
@@ -144,6 +148,7 @@ def test_writing_before_anything_was_cached_is_fine() -> None:
     asyncio.run(cache.set_mod_retention(5, 90, 7))
     asyncio.run(cache.set_mod_flag(5, "mod_dm", False, 7))
     asyncio.run(cache.set_mod_log_channel(5, 9, 7))
+    asyncio.run(cache.set_warn_expiry(5, 30, 7))
     asyncio.run(cache.delete(5))
 
     assert [call[0] for call in backend.calls] == [
@@ -154,6 +159,7 @@ def test_writing_before_anything_was_cached_is_fine() -> None:
         "retention",
         "flag",
         "modlog",
+        "expiry",
         "delete",
     ]
 

@@ -38,7 +38,7 @@ from aha.guilddata import GuildStores
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
 from aha.identify import IdentifyCoordinator
 from aha.jobstore import JobStore
-from aha.modcasestore import ModCaseStore
+from aha.modcasestore import EscalationRule, ModCaseStore
 from aha.privacy import GUILD_TABLES
 from aha.queuestore import QueueFullError, QueueStore
 from aha.showstore import ShowLimitError, ShowStore
@@ -1481,6 +1481,7 @@ async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_s
         "mod_cases",  # present but empty: nothing moderated in the fixture
         "mod_case_counters",
         "mod_pending",
+        "mod_escalation_rules",
     }
     assert "private" not in json.dumps(exported.tables, default=str)  # no reminder text
     assert [r["user_id"] for r in exported.tables["event_rsvps"]] == [8]
@@ -1698,12 +1699,27 @@ async def test_a_guild_purge_deletes_its_cases_jobs_and_counter_and_only_its(
         cases, 1, expires_at=_later(60), job_kind="mod_expire", job_run_at=_later(60)
     )
     await _case(cases, 2)
-    assert await cases.count_guild(1) == {"mod_cases": 1, "mod_case_counters": 1, "mod_pending": 0}
+    assert await cases.count_guild(1) == {
+        "mod_cases": 1,
+        "mod_case_counters": 1,
+        "mod_pending": 0,
+        "mod_escalation_rules": 0,
+    }
 
     assert await cases.purge_guild(1) == 1
 
-    assert await cases.count_guild(1) == {"mod_cases": 0, "mod_case_counters": 0, "mod_pending": 0}
-    assert await cases.count_guild(2) == {"mod_cases": 1, "mod_case_counters": 1, "mod_pending": 0}
+    assert await cases.count_guild(1) == {
+        "mod_cases": 0,
+        "mod_case_counters": 0,
+        "mod_pending": 0,
+        "mod_escalation_rules": 0,
+    }
+    assert await cases.count_guild(2) == {
+        "mod_cases": 1,
+        "mod_case_counters": 1,
+        "mod_pending": 0,
+        "mod_escalation_rules": 0,
+    }
     assert mine.job_id is not None and await _job(store, mine.job_id) is None
     assert (await _case(cases, 1)).case_no == 1  # a re-invited server starts again
 
@@ -2208,3 +2224,183 @@ async def test_only_an_active_case_can_be_revoked_so_nothing_is_overwritten_or_r
 
     assert len([r for r in results if r is not None]) == 1  # exactly one revoke wins the race
     assert await cases.revoke_case(1, active.case_no) is None
+
+
+# ------------------------------------------------------- warnings and escalation (#235)
+
+
+async def _warn(
+    cases: ModCaseStore, *, guild: int = 1, target: int = 50, days: int | None = 90
+) -> Any:
+    return await cases.open_warning(
+        guild, target, 60, "spam", _later(86400 * days) if days is not None else None
+    )
+
+
+async def test_a_warning_reports_how_many_active_warnings_that_makes_and_the_rule_it_reached(
+    cases: ModCaseStore,
+) -> None:
+    await cases.set_escalation(
+        1, [EscalationRule(2, "timeout", 3600), EscalationRule(3, "kick", None)]
+    )
+
+    first = await _warn(cases)
+    second = await _warn(cases)
+    third = await _warn(cases)
+    fourth = await _warn(cases)
+
+    assert [(c, r) for _, c, r in (first, second, third, fourth)] == [
+        (1, None),
+        (2, EscalationRule(2, "timeout", 3600)),
+        (3, EscalationRule(3, "kick", None)),
+        (4, None),
+    ]
+    assert [case.action for case, _, _ in (first, second)] == ["warn", "warn"]
+    assert await cases.active_warnings(1, 50) == 4
+
+
+async def test_a_server_without_rules_never_escalates(cases: ModCaseStore) -> None:
+    for _ in range(4):
+        _, _, rule = await _warn(cases)
+        assert rule is None
+
+
+async def test_concurrent_warnings_cross_a_threshold_exactly_once(cases: ModCaseStore) -> None:
+    await cases.set_escalation(1, [EscalationRule(3, "ban", None)])
+
+    results = await asyncio.gather(*(_warn(cases) for _ in range(8)))
+
+    counts = sorted(count for _, count, _ in results)
+    fired = [count for _, count, rule in results if rule is not None]
+    assert counts == list(range(1, 9))  # two moderators never see the same count
+    assert fired == [3]  # the crossing fires once
+
+
+async def test_expired_and_revoked_warnings_do_not_count(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    await cases.set_escalation(1, [EscalationRule(2, "kick", None)])
+    old, _, _ = await _warn(cases, days=-1)  # already past its end
+    revoked, _, _ = await _warn(cases)
+    await cases.set_status(1, revoked.case_no, "revoked")
+    _, count, rule = await _warn(cases)  # only this one counts: 1
+    assert (count, rule) == (1, None)
+
+    _, count, rule = await _warn(cases, days=None)  # a warning that never ends counts too
+    assert (count, rule) == (2, EscalationRule(2, "kick", None))
+    assert old.status == "active" and await cases.active_warnings(1, 50) == 2
+
+
+async def test_another_member_or_server_has_its_own_count(cases: ModCaseStore) -> None:
+    await cases.set_escalation(1, [EscalationRule(2, "kick", None)])
+    await _warn(cases)
+
+    assert (await _warn(cases, target=51))[1] == 1
+    assert (await _warn(cases, guild=2))[1] == 1
+    assert (await _warn(cases))[1:] == (2, EscalationRule(2, "kick", None))
+
+
+async def test_a_warning_is_recorded_like_any_case_including_its_log_job(
+    store: JobStore, cases: ModCaseStore, settings_store: GuildSettingsStore
+) -> None:
+    await settings_store.set_mod_log_channel(1, 555, by=7)
+
+    case, _, _ = await _warn(cases)
+
+    assert (case.action, case.status, case.source, case.target_id) == (
+        "warn",
+        "active",
+        "command",
+        50,
+    )
+    assert case.expires_at is not None
+    assert len(await _log_jobs(store, 1)) == 1
+
+
+async def test_the_daily_sweep_marks_ended_warnings_expired_but_keeps_them(
+    cases: ModCaseStore, store: JobStore
+) -> None:
+    ended, _, _ = await _warn(cases, days=-1)
+    running, _, _ = await _warn(cases)
+    kick = await _case(cases, action="kick", expires_at=_later(-60))
+    async with store._db.acquire() as conn:
+        await conn.execute(
+            "UPDATE mod_cases SET expires_at = now() - interval '1 day' WHERE case_no = $1",
+            ended.case_no,
+        )
+
+    deleted = await cases.sweep(100)
+
+    assert deleted == 0  # nothing is old enough to delete
+    assert await _status(cases, 1, ended.case_no) == "expired"
+    assert await _status(cases, 1, running.case_no) == "active"
+    assert await _status(cases, 1, kick.case_no) == "active"  # only warnings are flipped
+
+
+async def test_the_escalation_rules_are_replaced_read_in_order_and_cleared(
+    cases: ModCaseStore,
+) -> None:
+    assert await cases.get_escalation(1) == []
+    await cases.set_escalation(
+        1, [EscalationRule(5, "ban", 86400), EscalationRule(2, "timeout", 600)]
+    )
+    await cases.set_escalation(2, [EscalationRule(1, "kick", None)])
+
+    assert await cases.get_escalation(1) == [
+        EscalationRule(2, "timeout", 600),
+        EscalationRule(5, "ban", 86400),
+    ]
+    await cases.set_escalation(1, [EscalationRule(4, "kick", None)])
+    assert await cases.get_escalation(1) == [EscalationRule(4, "kick", None)]
+    await cases.set_escalation(1, [])
+    assert await cases.get_escalation(1) == []
+    assert await cases.get_escalation(2) == [EscalationRule(1, "kick", None)]
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        EscalationRule(0, "kick", None),
+        EscalationRule(100, "kick", None),
+        EscalationRule(3, "timeout", None),
+        EscalationRule(3, "kick", 60),
+        EscalationRule(3, "warn", None),
+        EscalationRule(3, "ban", 0),
+    ],
+    ids=["zero", "hundred", "timeout-no-length", "kick-with-length", "bad-action", "zero-length"],
+)
+async def test_the_database_refuses_a_rule_that_makes_no_sense(
+    cases: ModCaseStore, rule: EscalationRule
+) -> None:
+    with pytest.raises(asyncpg.CheckViolationError):
+        await cases.set_escalation(1, [rule])
+    assert await cases.get_escalation(1) == []  # the replace rolled back
+
+
+async def test_a_servers_rules_are_counted_exported_and_deleted_with_its_data(
+    cases: ModCaseStore,
+) -> None:
+    await cases.set_escalation(1, [EscalationRule(3, "kick", None)])
+    await cases.set_escalation(2, [EscalationRule(3, "kick", None)])
+
+    assert (await cases.count_guild(1))["mod_escalation_rules"] == 1
+    exported = (await cases.export_guild(1))["mod_escalation_rules"]
+    assert exported == [{"guild_id": 1, "threshold": 3, "action": "kick", "duration_s": None}]
+    await cases.purge_guild(1)
+    assert await cases.get_escalation(1) == []
+    assert await cases.get_escalation(2) == [EscalationRule(3, "kick", None)]
+
+
+async def test_the_warning_time_setting_round_trips_within_its_range(
+    settings_store: GuildSettingsStore,
+) -> None:
+    await settings_store.set_warn_expiry(5, 30, by=7)
+    row = await settings_store.get(5)
+    assert row is not None and row.warn_expiry_days == 30
+    assert (await settings_store.export_guild(5))["guild_settings"][0]["warn_expiry_days"] == 30
+    for bad in (6, 366):
+        with pytest.raises(asyncpg.CheckViolationError):
+            await settings_store.set_warn_expiry(5, bad, by=7)
+    await settings_store.set_mod_log_channel(6, 1, by=7)
+    other = await settings_store.get(6)
+    assert other is not None and other.warn_expiry_days == 90

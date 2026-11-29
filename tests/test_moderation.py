@@ -11,12 +11,14 @@ import discord
 import pytest
 
 from aha.jobstore import Job
+from aha.modcasestore import EscalationRule
 from aha.moderation import (
     BAN_MAX,
     DM_TIMEOUT,
     TIMEOUT_MAX,
     TIMEOUT_MIN,
     UNBAN_KIND,
+    Escalation,
     Outcome,
     Sanctions,
     audit_reason,
@@ -92,12 +94,7 @@ def test_a_warning_tells_the_person_then_records_the_case() -> None:
             "target_id": 50,
             "moderator_id": 60,
             "reason": "spam",
-            "duration_s": None,
             "expires_at": None,
-            "job_kind": None,
-            "job_run_at": None,
-            "job_user_id": None,
-            "close_bans": False,
         }
     ]
 
@@ -274,7 +271,7 @@ def test_only_a_ban_or_an_unban_supersedes_earlier_ban_cases(action: str, closes
 
     perform(sanctions, guild, moderator, target, action, duration=timedelta(hours=1))
 
-    assert cases.opened[0]["close_bans"] is closes
+    assert cases.opened[0].get("close_bans", False) is closes
 
 
 def test_a_softban_that_could_not_be_undone_supersedes_earlier_bans_as_the_ban_it_is() -> None:
@@ -564,3 +561,239 @@ def test_a_malformed_job_is_ignored_with_a_warning(
 
     assert http.calls == []
     assert caplog.messages == ["Ignoring a malformed temporary ban job"]
+
+
+# ----------------------------------------------------------------------- warnings (#235)
+
+
+def test_a_warning_counts_as_active_for_the_servers_chosen_time() -> None:
+    sanctions, cases, guild, moderator, log = build()
+
+    perform(
+        sanctions, guild, moderator, FakeMember(50, log=log), "warn", warn_expiry=timedelta(days=30)
+    )
+
+    assert cases.opened[0]["expires_at"] == NOW + timedelta(days=30)
+
+
+def test_a_warning_given_no_expiry_never_ends() -> None:
+    sanctions, cases, guild, moderator, log = build()
+
+    outcome = perform(sanctions, guild, moderator, FakeMember(50, log=log), "warn")
+
+    assert cases.opened[0]["expires_at"] is None and outcome.escalation is None
+
+
+def test_a_warning_that_reaches_a_threshold_hands_back_the_rule_and_the_count() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    cases.warn_count = 3
+    cases.warn_rule = EscalationRule(3, "timeout", 3600)
+
+    outcome = perform(sanctions, guild, moderator, FakeMember(50, log=log), "warn")
+
+    assert outcome.escalation == Escalation(EscalationRule(3, "timeout", 3600), 3)
+
+
+def test_a_warning_that_is_not_recorded_hands_back_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sanctions, cases, guild, moderator, log = build()
+    cases.fail_open = RuntimeError("down")
+
+    with caplog.at_level(logging.ERROR, logger="aha.moderation"):
+        outcome = perform(sanctions, guild, moderator, FakeMember(50, log=log), "warn")
+
+    assert outcome == Outcome(None, "delivered", warning="mod.warning.unrecorded")
+
+
+def escalate(
+    sanctions: Sanctions,
+    guild: FakeGuild,
+    warner: FakeMember,
+    target: FakeMember,
+    rule: EscalationRule,
+    *,
+    permissions: discord.Permissions | None = None,
+    count: int = 3,
+    dm_enabled: bool | None = None,
+) -> Outcome:
+    trigger = make_case(case_no=41, action="warn", target_id=target.id)
+    return asyncio.run(
+        sanctions.escalate(
+            guild,
+            warner,
+            permissions or discord.Permissions.all(),
+            target,
+            trigger,
+            Escalation(rule, count),
+            locale="en-US",
+            now=NOW,
+            **({} if dm_enabled is None else {"dm_enabled": dm_enabled}),
+        )
+    )
+
+
+def test_a_threshold_times_the_member_out_as_aha_itself() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
+
+    outcome = escalate(sanctions, guild, moderator, target, EscalationRule(3, "timeout", 3600))
+
+    assert target.timeouts == [
+        (timedelta(hours=1), {"reason": "Aha (99): Escalation after case #41: 3 active warnings"})
+    ]
+    (opened,) = cases.opened
+    assert (opened["action"], opened["moderator_id"], opened["source"]) == (
+        "timeout",
+        99,
+        "escalation",
+    )
+    assert opened["reason"] == "Escalation after case #41: 3 active warnings"
+    assert opened["duration_s"] == 3600 and opened["expires_at"] == NOW + timedelta(hours=1)
+    assert outcome.case is not None and outcome.dm == "delivered"
+    assert target.sent[0]["embed"].description.startswith("You were timed out in **Cool Server**")
+
+
+def test_a_threshold_can_kick_or_ban_for_good_or_for_a_while() -> None:
+    sanctions, cases, guild, moderator, log = build()
+
+    escalate(sanctions, guild, moderator, FakeMember(50, log=log), EscalationRule(5, "kick", None))
+    escalate(
+        sanctions, guild, moderator, FakeMember(51, log=log), EscalationRule(7, "ban", 7 * 86400)
+    )
+    escalate(sanctions, guild, moderator, FakeMember(52, log=log), EscalationRule(9, "ban", None))
+
+    assert [call[0] for call in guild.calls] == ["kick", "ban", "ban"]
+    kick, tempban, permanent = cases.opened
+    assert (kick["action"], kick["source"]) == ("kick", "escalation")
+    assert (tempban["job_kind"], tempban["job_user_id"], tempban["duration_s"]) == (
+        UNBAN_KIND,
+        51,
+        7 * 86400,
+    )
+    assert (permanent["job_kind"], permanent["duration_s"]) == (None, None)
+
+
+def test_the_servers_dm_setting_applies_to_an_escalation() -> None:
+    sanctions, _cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
+
+    outcome = escalate(
+        sanctions, guild, moderator, target, EscalationRule(3, "kick", None), dm_enabled=False
+    )
+
+    assert outcome.dm == "off" and target.sent == []
+
+
+@pytest.mark.parametrize(
+    ("permissions", "target_position", "why"),
+    [
+        (discord.Permissions(moderate_members=True), 1, "permission"),  # may warn, may not ban
+        (discord.Permissions.all(), 5, "hierarchy"),  # the warner does not outrank the member
+        (discord.Permissions.all(), 20, "bot_hierarchy"),  # nor does Aha
+    ],
+)
+def test_a_warner_who_could_not_do_it_themselves_gets_no_escalation_and_a_note_says_why(
+    permissions: discord.Permissions, target_position: int, why: str
+) -> None:
+    sanctions, cases, guild, moderator, log = build()
+    if why == "bot_hierarchy":
+        moderator._position = 30
+    target = FakeMember(50, position=target_position, log=log)
+
+    outcome = escalate(
+        sanctions,
+        guild,
+        moderator,
+        target,
+        EscalationRule(3, "ban", None),
+        permissions=permissions,
+    )
+
+    assert guild.calls == [] and target.sent == []  # nothing happened to the member
+    (note,) = cases.opened
+    assert (note["action"], note["source"], note["moderator_id"]) == ("note", "escalation", 99)
+    assert note["reason"] == f"Escalation to ban after case #41 skipped: {why}"
+    assert outcome.warning == "mod.warning.escalation_skipped" and outcome.case is not None
+
+
+def test_a_bot_that_lacks_the_permission_skips_the_escalation_too() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    guild._me._perms = discord.Permissions.none()
+
+    escalate(sanctions, guild, moderator, FakeMember(50, log=log), EscalationRule(3, "kick", None))
+
+    assert guild.calls == []
+    assert cases.opened[0]["reason"].endswith("skipped: bot_permission")
+
+
+@pytest.mark.parametrize("action", ["kick", "ban", "unban", "timeout", "untimeout", "softban"])
+def test_every_case_records_the_server_the_member_the_moderator_the_reason_and_its_source(
+    action: str,
+) -> None:
+    sanctions, cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
+
+    perform(sanctions, guild, moderator, target, action, duration=timedelta(hours=1))
+
+    (opened,) = cases.opened
+    assert (opened["guild_id"], opened["target_id"], opened["moderator_id"]) == (11, 50, 60)
+    assert (opened["reason"], opened["source"]) == ("spam", "command")
+
+
+def test_an_escalation_is_never_recorded_as_a_command_and_names_the_server_and_member() -> None:
+    sanctions, cases, guild, moderator, log = build()
+
+    escalate(sanctions, guild, moderator, FakeMember(50, log=log), EscalationRule(3, "kick", None))
+
+    (opened,) = cases.opened
+    assert (opened["guild_id"], opened["target_id"], opened["source"]) == (11, 50, "escalation")
+
+
+def test_an_escalation_messages_the_member_unless_the_server_said_not_to() -> None:
+    sanctions, _cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
+
+    outcome = escalate(sanctions, guild, moderator, target, EscalationRule(3, "kick", None))
+
+    assert outcome.dm == "delivered" and len(target.sent) == 1
+
+
+def test_nobody_can_be_escalated_against_the_servers_owner() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    owner = FakeMember(guild.owner_id, position=1, log=log)
+
+    outcome = escalate(sanctions, guild, moderator, owner, EscalationRule(3, "kick", None))
+
+    assert guild.calls == [] and outcome.warning == "mod.warning.escalation_skipped"
+    assert cases.opened[0]["reason"].endswith("skipped: owner")
+    assert (cases.opened[0]["guild_id"], cases.opened[0]["target_id"]) == (11, owner.id)
+
+
+def test_an_escalation_discord_refuses_leaves_a_note_that_says_what_failed() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    guild.error = discord.Forbidden(cast("Any", Named(status=403, reason="x")), "no")
+
+    outcome = escalate(
+        sanctions, guild, moderator, FakeMember(50, log=log), EscalationRule(3, "ban", None)
+    )
+
+    assert outcome.error == "mod.error.forbidden"
+    (note,) = cases.opened
+    assert (note["action"], note["source"], note["moderator_id"]) == ("note", "escalation", 99)
+    assert note["reason"] == "Escalation to ban after case #41 failed: forbidden"
+    assert (note["guild_id"], note["target_id"]) == (11, 50)
+
+
+def test_a_note_that_cannot_be_recorded_is_logged_and_never_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sanctions, cases, guild, _moderator, _log = build()
+    cases.fail_open = RuntimeError("down")
+    rule = EscalationRule(3, "kick", None)
+    trigger = make_case(case_no=41)
+
+    with caplog.at_level(logging.ERROR, logger="aha.moderation"):
+        note = asyncio.run(sanctions.note_escalation(guild, 50, rule, trigger, "skipped: x"))
+
+    assert note is None and caplog.messages == ["Could not record a skipped or failed escalation"]

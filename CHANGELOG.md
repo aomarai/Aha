@@ -7,6 +7,13 @@ for how a release is cut.
 ## [Unreleased]
 
 ### Added
+- Warning expiry and opt-in escalation (#235), migration 0013. A warning counts as active for the
+  days a server chooses (`/configure warn-expiry`, 7 to 365, default 90) and is then marked expired by
+  the daily clean-up. **Escalation is off until an admin sets rules** with `/configure escalation` (a form,
+  one rule per line: `3 → timeout 1h`, `5 → kick`, `7 → ban 7d`; at most five). When a warning brings a
+  member to a threshold, Aha acts by itself, recorded as its own case, but only if the moderator who
+  warned could have done it (permission and role rank): a moderator who may only warn cannot get
+  someone banned by warning them. Concurrent warnings cross a threshold exactly once.
 - Looking at and changing cases (#233): `/case`, `/casereason`, `/caserevoke` (a timeout or ban is also
   lifted, through the same path as `/untimeout` and `/unban`), `/cases` (paged, with the kind and
   revoked filters), `/note` (a private staff note, never sent to the person), the user menus **Warn…**,

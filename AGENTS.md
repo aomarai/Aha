@@ -261,7 +261,12 @@ every change must keep:
   in `open_case`'s own transaction (`close_bans`), so a stale `mod_unban` job cannot lift it. The
   mod-log post is a job created in the case's transaction; native audit entries are captured by
   `modlog.capture` and deduped on `audit_entry_id`. `modcasestore.py` is pure SQL, excluded from
-  mutation, covered by the real-PostgreSQL tests. Case data is staff-only (`modperms.is_moderator` on `interaction.permissions`, private replies), per
+  mutation, covered by the real-PostgreSQL tests. Warnings expire (`warn_expiry_days`; the active count ignores a warning past its `expires_at` at
+  once, the daily sweep only flips its status) and escalation is opt-in (`mod_escalation_rules`: no rows,
+  no automatic action). `ModCaseStore.open_warning` records the warning, counts the member's active
+  warnings and reads the rule they just reached in one transaction under an advisory lock, so a
+  crossing fires once; `Sanctions.escalate` then acts as Aha itself but runs `check_action` with the
+  **warner's** permissions and rank, and a refusal leaves a staff note instead of acting. Case data is staff-only (`modperms.is_moderator` on `interaction.permissions`, private replies), per
   server, never shared. The user menus open a modal that carries only the action and target id and
   then runs the same `Moderation.run_action` as the commands, through a `Speaker` (command or
   interaction), so the checks cannot drift; menu callbacks are nested functions because discord.py
