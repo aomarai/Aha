@@ -231,3 +231,29 @@ def test_main_prints_what_it_did(
 
     assert inv.main() == 0
     assert capsys.readouterr().out == "no cached campaign: mutmut runs the full campaign\n"
+
+
+def test_only_the_files_that_can_change_every_verdict_are_watched_by_mutmut() -> None:
+    """Locales and migrations change with nearly every feature; watching them would turn every
+    pull request into a full campaign. The script above re-copies a changed one instead."""
+    import fnmatch
+    import tomllib
+
+    from mutmut.__main__ import _DEFAULT_INVALIDATION_EXCLUDE
+
+    root = Path(__file__).resolve().parent.parent
+    settings = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"][
+        "mutmut"
+    ]
+    patterns = [*_DEFAULT_INVALIDATION_EXCLUDE, *settings["cache_invalidation_exclude"]]
+
+    def watched(path: str) -> bool:
+        return not any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
+
+    assert settings["on_dependency_change"] == "rerun"
+    assert watched("uv.lock") and watched("pyproject.toml")
+    assert not watched("src/aha/locales/en-US.json")
+    assert not watched("src/aha/locales/de.json")
+    assert not watched("src/aha/migrations/0009_data_exports.sql")
+    assert not watched(".github/workflows/ci.yml")
+    assert not watched("CHANGELOG.md") and not watched("docs/openapi.yaml")
