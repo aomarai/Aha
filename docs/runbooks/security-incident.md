@@ -31,14 +31,21 @@ Write down the time you became aware of it first. Everything below is dated from
 1. **Rotate the Discord bot token.** Follow [token-rotation.md](token-rotation.md). This also ends
    any session an attacker holds with the old token.
 2. **Rotate the database passwords** (`aha-postgres` SealedSecret: `superuser-password`,
-   `app-password`, `migrate-password`). A new password needs the roles changed with `ALTER ROLE`, or
-   the database reset; see `apps/aha/README.md` in the homelab repository.
+   `app-password`, `migrate-password`). Change the roles in PostgreSQL **first** (`ALTER ROLE
+   aha_app PASSWORD '...'`, and likewise `aha_migrate` and `postgres`), **then** reseal and let
+   Argo CD apply the new secret; sealing first leaves the bot unable to log in. See
+   `apps/aha/README.md` in the homelab repository.
 3. **If the web dashboard exists** (#215): rotate the OAuth client secret in the Developer Portal and
    revoke every dashboard session (`DELETE FROM web_sessions;`).
-4. **If a backup or the encryption key is involved:** treat every backup made under that key as
-   exposed; see [postgres.md](postgres.md) (key custody) and rotate the age recipient key.
-5. **Stop the bleeding if you cannot yet tell what happened:** scale the StatefulSet to zero
-   (`kubectl scale statefulset/aha --replicas=0 -n aha`). A bot that is off exposes nothing new.
+4. **If a backup or a volume is involved:** until encryption at rest is in place (#226) the dump
+   volume and its off-cluster copy on the NFS server are **not encrypted**, so treat every dump
+   and backup that the person could read as exposed. Once #226 is done, the encryption keys held
+   by the owner (see [postgres.md](postgres.md)) are what must be rotated instead, and backups
+   made under a leaked key count as exposed.
+5. **Stop the bleeding if you cannot yet tell what happened:** first **disable auto-sync** for the
+   `aha` application in Argo CD (it has `selfHeal` on and would restore the pod within minutes),
+   then scale the StatefulSet to zero (`kubectl scale statefulset/aha --replicas=0 -n aha`). A bot
+   that is off exposes nothing new.
 6. **Preserve evidence:** do not delete logs, pods or volumes yet. Save `kubectl logs` for the
    window, and a copy of the relevant Argo CD and Git history.
 
@@ -52,14 +59,16 @@ Answer these in writing:
 - **Which time window?** From the earliest evidence to the moment of containment.
 - **Was it read, changed or deleted?** Compare with the latest backup; the Postgres logs and
   `pg_stat_statements` (if enabled) help.
-- **Was the data encrypted?** If only an encrypted volume or backup was taken and the key was not,
-  the data was not exposed. Say so, and why.
+- **Was the data encrypted?** Only once encryption at rest is in place (#226): if only an
+  encrypted volume or backup was taken and the key was not, the data was not exposed. Say so, and
+  why. Until then, assume it was readable.
 
-Useful queries (read-only, as the `postgres` role):
+Useful queries (read-only, as the `postgres` role; start `psql` with `-v from="'2030-01-01 00:00+00'"
+-v to="'2030-01-02 00:00+00'"` so that `:from` and `:to` below are the window):
 
 ```sql
 -- Rows written inside the window, per table, to see where an attacker was active.
-SELECT 'scheduled_jobs' AS t, count(*) FROM scheduled_jobs WHERE run_at BETWEEN :from AND :to
+SELECT 'scheduled_jobs' AS t, count(*) FROM scheduled_jobs WHERE created_at BETWEEN :from AND :to
 UNION ALL SELECT 'events', count(*) FROM events WHERE created_at BETWEEN :from AND :to
 UNION ALL SELECT 'show_subscriptions', count(*) FROM show_subscriptions WHERE created_at BETWEEN :from AND :to;
 
@@ -108,8 +117,8 @@ If something is not yet known, say that and send the rest; add it later.
 
 - Restore from a backup that predates the incident if data was altered or deleted
   ([postgres.md](postgres.md)); then re-apply what was legitimately written since.
-- Bring the bot back up with the rotated secrets (`kubectl scale … --replicas=1`) and check
-  `/readyz`.
+- Bring the bot back up with the rotated secrets: re-enable auto-sync for the `aha` application in
+  Argo CD (or `kubectl scale statefulset/aha --replicas=1 -n aha`), and check `/readyz`.
 - If Discord reset the token, check the application page for other changes (redirects, teams).
 
 ## 6. Learn
