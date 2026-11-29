@@ -352,7 +352,7 @@ Export or delete the data Aha stores for this server.
 
 Usage: `/serverdata <action> [scope]`
 
-*cooldown: 1 per 30 s per server; servers only; needs: Administrator.*
+*cooldown: 1 per 10 s per user; servers only; needs: Administrator.*
 
 ## Context menus
 

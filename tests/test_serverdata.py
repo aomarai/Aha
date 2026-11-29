@@ -256,7 +256,8 @@ def test_the_command_metadata() -> None:
     assert command.extras["category"] == "Admin"
     assert command.cooldown is not None
     assert (command.cooldown.rate, command.cooldown.per) == (1, 10)
-    assert command.cooldown.type == commands.BucketType.user  # a non-admin cannot lock admins out
+    # per user, so a non-admin who may see the command cannot lock the real admin out
+    assert command._buckets.type == commands.BucketType.user
     assert (DELETE_KIND, CONFIRM_WINDOW) == ("guild_data_delete", 60)
 
 
