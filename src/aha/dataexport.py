@@ -42,6 +42,10 @@ SCHEMA_VERSION = 1
 #: Key for rows that belong to no server.
 NO_SERVER = "none"
 
+#: How a document is written: readable, with real characters, in UTF-8 (the attachment's bytes).
+_JSON: dict[str, Any] = {"indent": 2, "ensure_ascii": False}
+_ENCODING = "utf-8"
+
 #: Part numbers are measured at this width, so a document never grows past the limit when its real
 #: ``part`` and ``parts`` are written.
 _WIDEST_PART = 99_999
@@ -149,7 +153,7 @@ def _document(
     if part is not None:
         document["part"], document["parts"] = part
     document["tables"] = tables
-    return json.dumps(document, indent=2, ensure_ascii=False).encode("utf-8")
+    return json.dumps(document, **_JSON).encode(_ENCODING)
 
 
 def _pack(

@@ -152,22 +152,22 @@ async def purge(stores: GuildStores, guild_id: int, scope: str) -> int:
     Deleting is idempotent, so a retried job is harmless. Jobs go last: purging them can delete
     the very job that is running this, which then could not be retried if an earlier step failed.
     """
-    deleted = 0
+    deleted: list[int] = []
     if scope in ("all", "shows"):
-        deleted += await stores.shows.purge_guild(guild_id)
+        deleted.append(await stores.shows.purge_guild(guild_id))
     if scope in ("all", "music"):
-        deleted += await stores.queue.purge_guild(guild_id)
+        deleted.append(await stores.queue.purge_guild(guild_id))
     if scope in ("all", "events"):
-        deleted += await stores.events.purge_guild(guild_id)
+        deleted.append(await stores.events.purge_guild(guild_id))
     if scope in ("all", "moderation"):
-        deleted += await stores.cases.purge_guild(guild_id)
+        deleted.append(await stores.cases.purge_guild(guild_id))
     if scope in ("all", "settings"):
-        deleted += int(await stores.settings.delete(guild_id))
+        deleted.append(int(await stores.settings.delete(guild_id)))
     if scope == "reminders":
-        deleted += await stores.jobs.purge_guild_kind(guild_id, REMINDER_KIND)
+        deleted.append(await stores.jobs.purge_guild_kind(guild_id, REMINDER_KIND))
     elif scope == "all":
-        deleted += await stores.jobs.purge_guild(guild_id)
-    return deleted
+        deleted.append(await stores.jobs.purge_guild(guild_id))
+    return sum(deleted)
 
 
 async def export(stores: GuildStores, guild_id: int) -> Export:
