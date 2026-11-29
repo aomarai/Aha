@@ -88,7 +88,10 @@ def test_about_reports_version_commit_uptime_and_this_processes_state(
     assert content is None
     embed = kwargs["embed"]
     assert embed.title == "About Aha"
-    assert embed.description == "Source: https://github.com/aomarai/Aha"
+    assert embed.description == (
+        "Source: https://github.com/aomarai/Aha\n"
+        "Report a problem: <https://github.com/aomarai/Aha/issues/new/choose>"
+    )
     fields = [(f.name, f.value, f.inline) for f in embed.fields]
     assert fields == [
         ("Version", "v1.2.3", True),
@@ -234,7 +237,10 @@ def test_about_is_labelled_in_the_users_language(monkeypatch: pytest.MonkeyPatch
 
     embed = ctx.replies[0][1]["embed"]
     assert embed.title == "Über Aha"
-    assert embed.description == "Quellcode: https://github.com/aomarai/Aha"
+    assert embed.description == (
+        "Quellcode: https://github.com/aomarai/Aha\n"
+        "Problem melden: <https://github.com/aomarai/Aha/issues/new/choose>"
+    )
     assert [f.name for f in embed.fields] == [
         "Version",
         "Commit",

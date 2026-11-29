@@ -95,6 +95,11 @@ without doing so. The rules behind this are in [data-rules.md](data-rules.md).
   after 30 days.
 - **Ask or complain**: open an issue at <https://github.com/aomarai/Aha/issues>, or contact the
   operator privately through the repository's security advisory form for anything sensitive.
+- **Report a problem or misuse**: `/about` links to the issue chooser, which has a bug report, an
+  **abuse report** (a server using Aha to harass people) and the private advisory form. The operator
+  reviews reports on a best-effort basis, at least weekly; a report of unauthorised access to data is
+  handled at once, following the [incident runbook](runbooks/security-incident.md), which includes
+  telling Discord and the people affected as the law and Discord's terms require.
 
 ## Children
 

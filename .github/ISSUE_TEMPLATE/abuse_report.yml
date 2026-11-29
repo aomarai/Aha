@@ -1,0 +1,38 @@
+name: Abuse report
+description: A server or person is using Aha to harass people or break Discord's rules.
+labels: ["abuse"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Aha's moderation tools can be misused. Tell us if one has been. **Do not paste anyone's
+        private messages, and do not post people's personal information here**: this issue is
+        public. For anything sensitive use the private form linked on the issue chooser. Reports
+        are reviewed on a best-effort basis, at least weekly. If you are in danger, contact
+        Discord's Trust & Safety and your local services first.
+  - type: input
+    id: server
+    attributes:
+      label: Server (name or id)
+      description: Where it happened. An id is better than a name.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What Aha did, which command or feature, and why it is abuse.
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: When
+      description: Approximate date and time, with your timezone.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I did not include private messages or anyone's personal information.
+          required: true
