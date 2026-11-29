@@ -315,6 +315,51 @@ async def test_a_job_with_no_owner_is_rejected_by_the_database(store: JobStore) 
         await store.enqueue("k", _later(1))
 
 
+async def test_only_the_retention_sweep_may_have_no_owner(store: JobStore) -> None:
+    async with store._db.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO scheduled_jobs (kind, run_at) VALUES ('retention_sweep', now())"
+        )
+        with pytest.raises(asyncpg.CheckViolationError):
+            await conn.execute("INSERT INTO scheduled_jobs (kind, run_at) VALUES ('other', now())")
+
+
+async def test_a_singleton_job_is_queued_once_even_when_pods_race(store: JobStore) -> None:
+    ids = await asyncio.gather(
+        *(store.enqueue_singleton("retention_sweep", _later(60)) for _ in range(8))
+    )
+
+    assert len([i for i in ids if i is not None]) == 1
+    async with store._db.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT user_id, guild_id, payload FROM scheduled_jobs WHERE kind = 'retention_sweep'"
+        )
+    assert [(r["user_id"], r["guild_id"], json.loads(r["payload"])) for r in rows] == [
+        (None, None, {})
+    ]
+
+
+async def test_a_running_singleton_queues_its_successor_exactly_once(store: JobStore) -> None:
+    first = await store.enqueue_singleton("retention_sweep", _later(-1))
+    assert first is not None
+
+    # The handler asks for the next run while its own row still exists; a redelivery asks again.
+    second = await store.enqueue_singleton("retention_sweep", _later(86400), excluding=first)
+    again = await store.enqueue_singleton("retention_sweep", _later(86400), excluding=first)
+
+    assert second is not None and again is None
+    await store.complete(first)
+    assert await store.enqueue_singleton("retention_sweep", _later(60)) is None  # successor lives
+
+
+async def test_a_dead_singleton_does_not_block_a_new_one(store: JobStore) -> None:
+    job = await store.enqueue_singleton("retention_sweep", _later(-1))
+    assert job is not None
+    await store.fail(job, "boom", retry_in=60, dead=True)
+
+    assert await store.enqueue_singleton("retention_sweep", _later(60)) is not None
+
+
 async def test_an_empty_kind_is_rejected_by_the_database(store: JobStore) -> None:
     with pytest.raises(asyncpg.CheckViolationError):
         await store.enqueue("", _later(1), user_id=1)
@@ -500,6 +545,32 @@ async def test_old_counters_are_dropped_and_a_users_counters_can_be_purged(
     assert [(r["user_id"], r["used"]) for r in rows] == [(7, 1), (8, 5)]
     assert await usage.purge_user(7) == 1
     assert await usage.purge_user(7) == 0
+
+
+async def test_the_sweep_deletes_expired_counters_in_batches_for_every_user(
+    store: JobStore,
+) -> None:
+    usage = UsageStore(store._db)
+    async with store._db.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO summarize_usage (user_id, day, used) "
+            "SELECT g, (now() AT TIME ZONE 'utc')::date - 8 - g % 3, 1 "
+            "FROM generate_series(1, 25) AS g"
+        )
+        await conn.execute(
+            "INSERT INTO summarize_usage (user_id, day, used) VALUES "
+            "(100, (now() AT TIME ZONE 'utc')::date, 1), "
+            "(101, (now() AT TIME ZONE 'utc')::date - 7, 1)"  # the last day that is kept
+        )
+
+    assert await usage.sweep(10) == 10
+    assert await usage.sweep(10) == 10
+    assert await usage.sweep(10) == 5
+    assert await usage.sweep(10) == 0
+
+    async with store._db.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id FROM summarize_usage ORDER BY user_id")
+    assert [r["user_id"] for r in rows] == [100, 101]
 
 
 async def test_the_summaries_switch_defaults_off_and_is_stored_per_guild(

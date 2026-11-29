@@ -119,6 +119,7 @@ paths:
         | `aha_gateway_reconnects_total` | counter | `shard` | Gateway disconnects (each is followed by a reconnect attempt). |
         | `aha_scheduler_lag_seconds` | gauge | | Seconds the oldest due scheduled job has been waiting to be claimed. |
         | `aha_rest_rate_limited_total` | counter | `kind` | REST requests Discord answered with 429, by kind (`global` or `route`). |
+        | `aha_retention_deleted_total` | counter | `table` | Rows the daily retention sweep deleted because they outlived their retention, by table. |
         | `aha_summarize_requests_total` | counter | `outcome` | `/summarize` requests by outcome (`ok`, `disabled`, `quota`, `failed`, `empty`). |
         | `aha_summarize_tokens_total` | counter | `kind` | Model tokens spent on summaries (`input` or `output`). |
         | `aha_voice_players` | gauge | | Guilds this process is in a voice channel for (0 when voice is off). |
