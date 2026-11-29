@@ -2134,3 +2134,77 @@ async def test_a_case_can_be_recorded_from_a_native_entry_and_its_post_marked_do
         1234,
         4242,
     )
+
+
+# --------------------------------------------------------------------- case views (#233)
+
+
+async def test_a_members_cases_can_be_filtered_by_kind_and_hide_revoked(
+    cases: ModCaseStore,
+) -> None:
+    warn1 = await _case(cases, action="warn")
+    await _case(cases, action="kick")
+    warn2 = await _case(cases, action="warn")
+    await cases.set_status(1, warn1.case_no, "revoked")
+
+    everything = await cases.list_for_target(1, 50, 10)
+    visible = await cases.list_for_target(1, 50, 10, include_revoked=False)
+    warns = await cases.list_for_target(1, 50, 10, action="warn")
+    visible_warns = await cases.list_for_target(
+        1, 50, 10, before=warn2.case_no + 1, action="warn", include_revoked=False
+    )
+
+    assert [c.case_no for c in everything] == [3, 2, 1]
+    assert [c.case_no for c in visible] == [3, 2]
+    assert [c.case_no for c in warns] == [3, 1]
+    assert [c.case_no for c in visible_warns] == [3]
+
+
+async def test_the_summary_counts_each_kind_and_how_many_are_active(cases: ModCaseStore) -> None:
+    first = await _case(cases, action="warn")
+    await _case(cases, action="warn")
+    await _case(cases, action="ban")
+    await _case(cases, action="warn", target_id=51)
+    await _case(cases, 2, action="warn")
+    await cases.set_status(1, first.case_no, "revoked")
+
+    assert await cases.summary_for_target(1, 50) == {"warn": (2, 1), "ban": (1, 1)}
+    assert await cases.summary_for_target(1, 99) == {}
+
+
+async def test_revoking_a_case_closes_it_and_drops_its_end_job(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    ban = await _case(
+        cases,
+        action="ban",
+        expires_at=_later(3600),
+        job_kind="mod_unban",
+        job_run_at=_later(3600),
+        job_user_id=50,
+    )
+    warn = await _case(cases, action="warn")
+
+    revoked = await cases.revoke_case(1, ban.case_no)
+    again = await cases.revoke_case(1, warn.case_no)
+
+    assert revoked is not None and (revoked.status, revoked.job_id) == ("revoked", None)
+    assert ban.job_id is not None and await _job(store, ban.job_id) is None
+    assert again is not None and again.status == "revoked"
+    assert await cases.revoke_case(1, 99) is None
+    assert await cases.revoke_case(2, ban.case_no) is None  # another server's number
+
+
+async def test_only_an_active_case_can_be_revoked_so_nothing_is_overwritten_or_revoked_twice(
+    cases: ModCaseStore,
+) -> None:
+    ended = await _case(cases, action="ban", expires_at=_later(-60))
+    await cases.set_status(1, ended.case_no, "expired")
+    active = await _case(cases, action="warn")
+
+    assert await cases.revoke_case(1, ended.case_no) is None  # an ended ban stays "expired"
+    assert await _status(cases, 1, ended.case_no) == "expired"
+    results = await asyncio.gather(*(cases.revoke_case(1, active.case_no) for _ in range(5)))
+
+    assert len([r for r in results if r is not None]) == 1  # exactly one revoke wins the race
+    assert await cases.revoke_case(1, active.case_no) is None

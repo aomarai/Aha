@@ -11,7 +11,14 @@ import discord
 import pytest
 
 from aha.cogs import moderation as cog_module
-from aha.cogs.moderation import ConfirmButton, Moderation, parse_length, summary
+from aha.cogs.moderation import (
+    ConfirmButton,
+    CtxSpeaker,
+    InteractionSpeaker,
+    Moderation,
+    parse_length,
+    summary,
+)
 from aha.cogs.moderation import setup as moderation_setup
 from aha.guildsettings_store import GuildSettings
 from aha.jobstore import Job
@@ -1156,3 +1163,69 @@ def test_the_job_handler_uses_the_bots_database_and_the_cog_keeps_its_bot(
 
     assert world.dbs == [world.bot.db]
     assert world.bot.cogs[0].bot is world.bot
+
+
+# --------------------------------------------------------------------- the speakers
+
+
+def test_a_command_speaker_reads_who_asks_and_answers_privately(world: Any) -> None:
+    ctx = ctx_for(world)
+    ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+    speaker = CtxSpeaker(as_context(ctx))
+
+    asyncio.run(speaker.defer())
+    asyncio.run(speaker.say(discord.Embed(description="a")))
+    asyncio.run(speaker.say(discord.Embed(description="b"), view=discord.ui.View()))
+
+    assert (speaker.guild, speaker.author, speaker.permissions) == (
+        world.guild,
+        world.moderator,
+        ALL,
+    )
+    assert speaker.locale == "de" and ctx.deferred == [True]
+    (_, plain), (_, with_view) = ctx.replies
+    assert plain["ephemeral"] is True and "view" not in plain
+    assert with_view["ephemeral"] is True and isinstance(with_view["view"], discord.ui.View)
+    assert plain["embed"].description == "a" and with_view["embed"].description == "b"
+
+
+class FormInteraction(StubInteraction):
+    def __init__(self, world: Any, *, done: bool = False) -> None:
+        super().__init__(user_id=60, done=done)
+        self.user: Any = world.moderator
+        self.guild: Any = world.guild
+        self.permissions = ALL
+        self.locale = discord.Locale.german
+
+
+def test_an_interaction_speaker_reads_who_asks_and_defers_once(world: Any) -> None:
+    fresh = FormInteraction(world)
+    speaker = InteractionSpeaker(as_interaction(fresh))
+
+    asyncio.run(speaker.defer())
+
+    assert (speaker.guild, speaker.author, speaker.permissions) == (
+        world.guild,
+        world.moderator,
+        ALL,
+    )
+    assert speaker.locale == "de" and fresh.deferred == [True]
+    assert fresh.thinking == [True]  # shows "Aha is thinking…" while the action runs
+    answered = FormInteraction(world, done=True)
+    asyncio.run(InteractionSpeaker(as_interaction(answered)).defer())
+    assert answered.deferred == []  # already acknowledged: nothing more to send
+
+
+def test_an_interaction_speaker_answers_privately_with_or_without_buttons(world: Any) -> None:
+    interaction = FormInteraction(world, done=True)
+    speaker = InteractionSpeaker(as_interaction(interaction))
+
+    asyncio.run(speaker.say(discord.Embed(description="a")))
+    asyncio.run(speaker.say(discord.Embed(description="b"), view=discord.ui.View()))
+
+    (first, second) = interaction.sent
+    assert first[0] == "followup" and first[2]["ephemeral"] is True and "view" not in first[2]
+    assert first[2]["embed"].description == "a"
+    assert second[2]["ephemeral"] is True and isinstance(second[2]["view"], discord.ui.View)
+    assert second[2]["embed"].description == "b"
+    assert first[2]["allowed_mentions"].users is False

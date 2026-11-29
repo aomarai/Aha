@@ -10,6 +10,7 @@ from typing import Any, cast
 import discord
 import pytest
 
+from aha import modlog
 from aha.cogs import modlog as cog_module
 from aha.cogs.modlog import ModLog
 from aha.cogs.modlog import setup as modlog_setup
@@ -593,3 +594,81 @@ def test_every_label_of_a_post_is_in_the_servers_language() -> None:
 
 def test_a_post_has_no_description_text() -> None:
     assert render(make_case(), "en-US").description == ""
+
+
+# ------------------------------------------------------------------ refreshing a post
+
+
+class Partial:
+    def __init__(self, error: BaseException | None) -> None:
+        self.error = error
+        self.edits: list[dict[str, Any]] = []
+
+    async def edit(self, **kwargs: Any) -> None:
+        import inspect
+
+        inspect.signature(discord.PartialMessage.edit).bind(self, **kwargs)
+        if self.error is not None:
+            raise self.error
+        self.edits.append(kwargs)
+
+
+class RefreshChannel:
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.partial = Partial(error)
+        self.asked: list[int] = []
+
+    def get_partial_message(self, message_id: int) -> Partial:
+        self.asked.append(message_id)
+        return self.partial
+
+
+def refresh(case: Any, channel_id: int | None, channel: RefreshChannel) -> bool:
+    async def fetch(channel_id: int) -> RefreshChannel:
+        assert channel_id == 555
+        return channel
+
+    return asyncio.run(modlog.refresh_post(case, channel_id, fetch, "de"))
+
+
+def test_a_case_with_a_post_has_it_redrawn_in_the_servers_language_without_pings() -> None:
+    channel = RefreshChannel()
+
+    done = refresh(make_case(case_no=4, log_message_id=999, reason="neu"), 555, channel)
+
+    assert done is True and channel.asked == [999]
+    (sent,) = channel.partial.edits
+    assert sent["embed"].title == "Fall #4 · Verwarnung"
+    assert sent["allowed_mentions"].users is False
+
+
+def test_a_case_with_no_post_or_no_mod_log_has_nothing_to_redraw() -> None:
+    channel = RefreshChannel()
+
+    assert refresh(make_case(log_message_id=None), 555, channel) is False
+    assert refresh(make_case(log_message_id=9), None, channel) is False
+    assert channel.asked == []
+
+
+@pytest.mark.parametrize("error", [discord.Forbidden, discord.NotFound, discord.HTTPException])
+def test_a_post_that_cannot_be_edited_is_reported_not_raised(
+    error: type[discord.HTTPException], caplog: pytest.LogCaptureFixture
+) -> None:
+    channel = RefreshChannel(error(cast("Any", Named(status=403, reason="x")), "no"))
+
+    with caplog.at_level(logging.WARNING, logger="aha.modlog"):
+        done = refresh(make_case(log_message_id=9), 555, channel)
+
+    assert done is False and caplog.messages == ["Could not update a case in the mod log"]
+
+
+def test_a_channel_that_cannot_hold_messages_is_reported_not_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def fetch(channel_id: int) -> Any:
+        return Named()  # a category or forum: no get_partial_message
+
+    with caplog.at_level(logging.WARNING, logger="aha.modlog"):
+        done = asyncio.run(modlog.refresh_post(make_case(log_message_id=9), 555, fetch, "en-US"))
+
+    assert done is False and caplog.messages == ["Could not update a case in the mod log"]

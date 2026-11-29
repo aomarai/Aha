@@ -32,12 +32,14 @@ __all__ = [
     "ACTION_PERMISSION",
     "BASE_PERMISSIONS",
     "FEATURE_PERMISSIONS",
+    "MODERATOR_PERMISSIONS",
     "Allowed",
     "Party",
     "Refused",
     "check_action",
     "invite_permissions",
     "invite_url",
+    "is_moderator",
     "permission_label",
 ]
 
@@ -56,6 +58,9 @@ ACTION_PERMISSION: dict[str, str] = {
     "lock": "manage_channels",
     "slowmode": "manage_channels",
 }
+
+#: Holding any of these makes someone a moderator: they may see case data (all replies private).
+MODERATOR_PERMISSIONS = frozenset(ACTION_PERMISSION.values())
 
 #: What the plain invite grants: View Channel, Send Messages, Embed Links, Read Message History.
 BASE_PERMISSIONS = 84992
@@ -94,6 +99,13 @@ class Refused:
     key: str
     #: A value for the message: the permission's label, where one applies.
     detail: str = ""
+
+
+def is_moderator(permissions: discord.Permissions) -> bool:
+    """Whether ``permissions`` (the invoker's, from the interaction) include a moderation one."""
+    return permissions.administrator or any(
+        getattr(permissions, name) for name in MODERATOR_PERMISSIONS
+    )
 
 
 def permission_label(name: str) -> str:

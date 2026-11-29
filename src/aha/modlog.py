@@ -32,6 +32,7 @@ __all__ = [
     "format_length",
     "nonce_for",
     "post_case",
+    "refresh_post",
     "render",
     "target_of",
 ]
@@ -146,6 +147,23 @@ async def post_case(
         log.warning("Could not post a case to the mod log")
         return
     await cases.set_log_message(guild_id, number, message.id)
+
+
+async def refresh_post(case: Case, channel_id: int | None, fetch_channel: Any, locale: str) -> bool:
+    """Redraw a case's mod-log post after an edit; ``True`` if there was one to edit."""
+    if case.log_message_id is None or channel_id is None:
+        return False
+    try:
+        channel = await fetch_channel(channel_id)
+        await channel.get_partial_message(case.log_message_id).edit(
+            embed=render(case, locale), allowed_mentions=discord.AllowedMentions.none()
+        )
+    except discord.HTTPException, AttributeError:
+        # Forbidden, deleted, a server error, or a channel that cannot hold messages: the case is
+        # already saved, and a stale post is better than a failed command.
+        log.warning("Could not update a case in the mod log")
+        return False
+    return True
 
 
 def target_of(entry: discord.AuditLogEntry) -> int | None:

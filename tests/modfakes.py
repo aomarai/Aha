@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, cast
 
@@ -65,6 +66,7 @@ class FakeMember(discord.Member):
         self._position = position
         self._perms = permissions or discord.Permissions(administrator=administrator)
         self.log = log if log is not None else []
+        self.timed_out_until: datetime | None = None
         self.dm_error: BaseException | None = None
         self.timeout_error: BaseException | None = None
         self.sent: list[dict[str, Any]] = []
@@ -214,6 +216,12 @@ class FakeCases:
         self.pending_created: list[dict[str, Any]] = []
         self.pending_taken: list[tuple[Any, ...]] = []
         self.pending: Any = None
+        self.listing: list[Case] = []
+        self.list_calls: list[tuple[Any, ...]] = []
+        self.summary: dict[str, tuple[int, int]] = {}
+        self.summary_calls: list[tuple[int, int]] = []
+        self.reasons: list[tuple[int, int, str]] = []
+        self.revoked_cases: list[tuple[int, int]] = []
 
     async def open_case(self, guild_id: int, action: str, **kwargs: Any) -> Any:
         inspect.signature(_open_case_signature).bind(self, guild_id, action, **kwargs)
@@ -229,6 +237,36 @@ class FakeCases:
         return make_case(
             guild_id, len(self.opened), action=action, target_id=kwargs.get("target_id")
         )
+
+    async def list_for_target(
+        self,
+        guild_id: int,
+        target_id: int,
+        limit: int,
+        before: int | None = None,
+        *,
+        action: str | None = None,
+        include_revoked: bool = True,
+    ) -> list[Case]:
+        self.list_calls.append((guild_id, target_id, limit, before, action, include_revoked))
+        return self.listing[:limit]
+
+    async def summary_for_target(self, guild_id: int, target_id: int) -> dict[str, tuple[int, int]]:
+        self.summary_calls.append((guild_id, target_id))
+        return self.summary
+
+    async def edit_reason(self, guild_id: int, case_no: int, reason: str) -> Case | None:
+        self.reasons.append((guild_id, case_no, reason))
+        found = self.cases.get((guild_id, case_no))
+        if found is None:
+            return None
+        edited = replace(found, reason=reason)
+        self.cases[(guild_id, case_no)] = edited
+        return edited
+
+    async def revoke_case(self, guild_id: int, case_no: int) -> Case | None:
+        self.revoked_cases.append((guild_id, case_no))
+        return self.cases.get((guild_id, case_no))
 
     async def set_log_message(self, guild_id: int, case_no: int, message_id: int) -> None:
         self.logged.append((guild_id, case_no, message_id))

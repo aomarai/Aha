@@ -163,6 +163,8 @@ class StubInteraction:
         self.edited: list[dict[str, Any]] = []
         #: ``ephemeral`` flags passed to ``response.defer``.
         self.deferred: list[bool] = []
+        #: ``thinking`` flags passed to ``response.defer`` (the "is thinking…" placeholder).
+        self.thinking: list[bool] = []
         outer = self
 
         class _Response:
@@ -175,8 +177,9 @@ class StubInteraction:
             async def edit_message(self, **kwargs: Any) -> None:
                 outer.edited.append(kwargs)
 
-            async def defer(self, *, ephemeral: bool = False) -> None:
+            async def defer(self, *, ephemeral: bool = False, thinking: bool = False) -> None:
                 outer.deferred.append(ephemeral)
+                outer.thinking.append(thinking)
 
         class _Followup:
             async def send(self, content: str | None = None, **kwargs: Any) -> None:

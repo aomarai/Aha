@@ -261,7 +261,11 @@ every change must keep:
   in `open_case`'s own transaction (`close_bans`), so a stale `mod_unban` job cannot lift it. The
   mod-log post is a job created in the case's transaction; native audit entries are captured by
   `modlog.capture` and deduped on `audit_entry_id`. `modcasestore.py` is pure SQL, excluded from
-  mutation, covered by the real-PostgreSQL tests. Case data is staff-only, per server, never shared.
+  mutation, covered by the real-PostgreSQL tests. Case data is staff-only (`modperms.is_moderator` on `interaction.permissions`, private replies), per
+  server, never shared. The user menus open a modal that carries only the action and target id and
+  then runs the same `Moderation.run_action` as the commands, through a `Speaker` (command or
+  interaction), so the checks cannot drift; menu callbacks are nested functions because discord.py
+  reads their annotations from the function's own module (a bound or mutation-wrapped method fails).
 - Scheduled work: due jobs live in `scheduled_jobs` and any pod runs them (`aha.scheduler`,
   `aha.jobstore`, see `docs/scheduler.md`). Handlers are at-least-once: make them idempotent, never
   rely on in-memory timers for anything that must fire. `jobstore.py` is pure SQL, excluded from

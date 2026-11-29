@@ -7,6 +7,12 @@ for how a release is cut.
 ## [Unreleased]
 
 ### Added
+- Looking at and changing cases (#233): `/case`, `/casereason`, `/caserevoke` (a timeout or ban is also
+  lifted, through the same path as `/untimeout` and `/unban`), `/cases` (paged, with the kind and
+  revoked filters), `/note` (a private staff note, never sent to the person), the user menus **Warn…**,
+  **Timeout 10 minutes** and **View cases**, `/userinfo` and `/serverinfo`. Case data is for
+  moderators only and every reply is private; the commands are flat (`/casereason`, not
+  `/case reason`) until command groups exist (#197).
 - A mod log (#234): `/configure mod-log <channel>` posts every moderation case as an embed to a staff
   channel (a job, so an action never waits for it, and nothing in it pings), and, once a mod log is set,
   bans, unbans, kicks and timeouts done in Discord's own interface become cases too (`GUILD_MODERATION`
