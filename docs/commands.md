@@ -387,7 +387,7 @@ Revoke a case; for a timeout or ban this also lifts it.
 | Option | Required | Description |
 |--------|----------|-------------|
 | `number` | yes | The case number. |
-| `reason` | no | Why. |
+| `reason` | no | Why (goes in Discord's audit log when a timeout or ban is lifted). |
 
 Usage: `/caserevoke <number> [reason]`
 

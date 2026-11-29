@@ -158,7 +158,9 @@ async def refresh_post(case: Case, channel_id: int | None, fetch_channel: Any, l
         await channel.get_partial_message(case.log_message_id).edit(
             embed=render(case, locale), allowed_mentions=discord.AllowedMentions.none()
         )
-    except discord.Forbidden, discord.NotFound:
+    except discord.HTTPException, AttributeError:
+        # Forbidden, deleted, a server error, or a channel that cannot hold messages: the case is
+        # already saved, and a stale post is better than a failed command.
         log.warning("Could not update a case in the mod log")
         return False
     return True

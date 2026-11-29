@@ -66,6 +66,7 @@ class FakeMember(discord.Member):
         self._position = position
         self._perms = permissions or discord.Permissions(administrator=administrator)
         self.log = log if log is not None else []
+        self.timed_out_until: datetime | None = None
         self.dm_error: BaseException | None = None
         self.timeout_error: BaseException | None = None
         self.sent: list[dict[str, Any]] = []

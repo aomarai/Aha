@@ -299,16 +299,22 @@ class ModCaseStore:
         return {row["action"]: (row["total"], row["active"]) for row in rows}
 
     async def revoke_case(self, guild_id: int, case_no: int) -> Case | None:
-        """Mark a case revoked and drop its end job; the case, or ``None`` if there is none."""
+        """Mark an *active* case revoked and drop its end job.
+
+        Returns the case, or ``None`` when there is none or it is no longer active (revoked or
+        expired already, say by a concurrent revoke or the end of a temporary ban): a case that has
+        ended is never overwritten.
+        """
         async with self._db.acquire() as conn, conn.transaction():
             old = await conn.fetchval(
-                "SELECT job_id FROM mod_cases WHERE guild_id = $1 AND case_no = $2 FOR UPDATE",
+                "SELECT job_id FROM mod_cases WHERE guild_id = $1 AND case_no = $2 "
+                "AND status = 'active' FOR UPDATE",
                 guild_id,
                 case_no,
             )
             row = await conn.fetchrow(
                 "UPDATE mod_cases SET status = 'revoked', job_id = NULL "
-                f"WHERE guild_id = $1 AND case_no = $2 RETURNING {_COLUMNS}",
+                f"WHERE guild_id = $1 AND case_no = $2 AND status = 'active' RETURNING {_COLUMNS}",
                 guild_id,
                 case_no,
             )

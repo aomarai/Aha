@@ -402,7 +402,10 @@
     "serverinfo.verification": "Verifizierung",
     "serverinfo.roles": "Rollen",
     "serverinfo.channels": "Kanäle",
-    "serverinfo.automod": "AutoMod-Regeln"
+    "serverinfo.automod": "AutoMod-Regeln",
+    "mod.case.revoke_not_allowed": "Eine Verwarnung oder Notiz heben nur auf: wer verwarnen darf (Mitglieder moderieren), die Moderation, die den Fall angelegt hat, oder wer „Server verwalten“ hat.",
+    "mod.case.already_ended": "Die Stummschaltung war schon beendet oder durch eine neuere ersetzt, es wurde also nichts aufgehoben.",
+    "mod.case.already_lifted": "Die Person ist nicht mehr gebannt, es gab also nichts aufzuheben."
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

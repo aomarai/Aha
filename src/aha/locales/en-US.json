@@ -402,7 +402,10 @@
     "serverinfo.verification": "Verification",
     "serverinfo.roles": "Roles",
     "serverinfo.channels": "Channels",
-    "serverinfo.automod": "AutoMod rules"
+    "serverinfo.automod": "AutoMod rules",
+    "mod.case.revoke_not_allowed": "Only someone who can warn (Moderate Members), the moderator who made the case, or someone with Manage Server can revoke a warning or note.",
+    "mod.case.already_ended": "Their timeout had already ended or was replaced by a newer one, so nothing was lifted.",
+    "mod.case.already_lifted": "They are not banned any more, so there was nothing to lift."
   },
   "commands": {}
 }

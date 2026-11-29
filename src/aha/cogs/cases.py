@@ -50,6 +50,9 @@ PREVIEW = 100
 #: lifts the sanction through the same path as ``/untimeout`` and ``/unban``.
 REVOCABLE = frozenset({"warn", "note", "timeout", "ban"})
 
+#: Seconds a member's timeout end may differ from the case's (the case records its own clock).
+TIMEOUT_MATCH = 60
+
 #: Top roles listed in ``/userinfo``.
 ROLES_SHOWN = 5
 
@@ -63,6 +66,17 @@ Action = Literal[
     "ban",
     "unban",
 ]
+
+
+def _still_timed_out(member: discord.Member, found: Case) -> bool:
+    """Whether the member's running timeout is the one this case recorded.
+
+    Timeout cases are never closed by Discord ending them, so an old case can outlive its timeout
+    and a newer timeout can replace it; lifting must touch only the timeout the case describes.
+    """
+    if member.timed_out_until is None or found.expires_at is None:
+        return False
+    return abs((member.timed_out_until - found.expires_at).total_seconds()) <= TIMEOUT_MATCH
 
 
 def summary_line(summary: dict[str, tuple[int, int]], locale: str) -> str:
@@ -436,7 +450,10 @@ class Cases(commands.Cog):
         description="Revoke a case; for a timeout or ban this also lifts it.",
         extras={"category": "Admin"},
     )
-    @app_commands.describe(number="The case number.", reason="Why.")
+    @app_commands.describe(
+        number="The case number.",
+        reason="Why (goes in Discord's audit log when a timeout or ban is lifted).",
+    )
     @app_commands.default_permissions(moderate_members=True)
     @commands.guild_only()
     async def caserevoke(
@@ -457,6 +474,15 @@ class Cases(commands.Cog):
                 ctx, embed=embeds.error(t("mod.case.cannot_revoke", locale)), ephemeral=True
             )
             return
+        if (
+            found.action in ("warn", "note")
+            and not ctx.permissions.moderate_members
+            and found.moderator_id != ctx.author.id
+            and not ctx.permissions.manage_guild
+        ):
+            message = t("mod.case.revoke_not_allowed", locale)
+            await reply(ctx, embed=embeds.error(message), ephemeral=True)
+            return
         reason = clip_reason(reason)
         warning = ""
         if found.action in ("timeout", "ban") and found.target_id is not None:
@@ -464,7 +490,19 @@ class Cases(commands.Cog):
             if lifted is None:
                 return
             warning = lifted
-        await store.revoke_case(guild.id, number)
+        revoked = await store.revoke_case(guild.id, number)
+        if revoked is None:  # ended or revoked by someone else while we were lifting it
+            await reply(
+                ctx, embed=embeds.error(t("mod.case.cannot_revoke", locale)), ephemeral=True
+            )
+            return
+        settings = await settings_of(self.bot, guild.id)
+        await modlog.refresh_post(
+            revoked,
+            settings.mod_log_channel_id,
+            self.bot.fetch_channel,
+            settings.locale or DEFAULT_LOCALE,
+        )
         audit.info(
             "Case revoked", extra={"event": "moderation.revoked", "moderation": found.action}
         )
@@ -491,6 +529,9 @@ class Cases(commands.Cog):
             target = await fetch_target(self.bot, guild, found.target_id)
             if not isinstance(target, discord.Member):
                 return t("mod.case.already_gone", locale)  # they left: Discord ended it
+            if not _still_timed_out(target, found):
+                # Ended already, or replaced by a newer timeout: lifting would cut that one short.
+                return t("mod.case.already_ended", locale)
         refused = check(guild, actor, ctx.permissions, lift, target)
         if refused is not None:
             message = t(refused.key, locale, permission=refused.detail)
@@ -505,6 +546,8 @@ class Cases(commands.Cog):
             locale=locale,
             now=discord.utils.utcnow(),
         )
+        if outcome.error == "mod.error.not_found" and lift == "unban":
+            return t("mod.case.already_lifted", locale)  # not banned any more: nothing to lift
         if outcome.error is not None:
             await reply(ctx, embed=embeds.error(t(outcome.error, locale)), ephemeral=True)
             return None

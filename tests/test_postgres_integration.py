@@ -2193,3 +2193,18 @@ async def test_revoking_a_case_closes_it_and_drops_its_end_job(
     assert again is not None and again.status == "revoked"
     assert await cases.revoke_case(1, 99) is None
     assert await cases.revoke_case(2, ban.case_no) is None  # another server's number
+
+
+async def test_only_an_active_case_can_be_revoked_so_nothing_is_overwritten_or_revoked_twice(
+    cases: ModCaseStore,
+) -> None:
+    ended = await _case(cases, action="ban", expires_at=_later(-60))
+    await cases.set_status(1, ended.case_no, "expired")
+    active = await _case(cases, action="warn")
+
+    assert await cases.revoke_case(1, ended.case_no) is None  # an ended ban stays "expired"
+    assert await _status(cases, 1, ended.case_no) == "expired"
+    results = await asyncio.gather(*(cases.revoke_case(1, active.case_no) for _ in range(5)))
+
+    assert len([r for r in results if r is not None]) == 1  # exactly one revoke wins the race
+    assert await cases.revoke_case(1, active.case_no) is None

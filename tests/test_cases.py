@@ -474,8 +474,11 @@ def test_only_an_active_warning_note_timeout_or_ban_can_be_revoked(world: Any, c
 
 def test_revoking_a_timeout_ends_it_like_untimeout_then_revokes_the_case(world: Any) -> None:
     target = FakeMember(50, position=1, log=world.log)
+    target.timed_out_until = STAMP
     world.guild.known[50] = target
-    world.store.cases[(11, 4)] = make_case(case_no=4, action="timeout", target_id=50)
+    world.store.cases[(11, 4)] = make_case(
+        case_no=4, action="timeout", target_id=50, expires_at=STAMP
+    )
     ctx = ctx_for(world)
 
     run(world, ctx, "caserevoke", 4, "calmed down")
@@ -515,8 +518,12 @@ def test_revoking_a_timeout_of_someone_who_left_just_closes_the_case(world: Any)
 
 
 def test_a_revoke_the_moderator_may_not_perform_is_refused_and_changes_nothing(world: Any) -> None:
-    world.guild.known[50] = FakeMember(50, position=9, log=world.log)  # above the moderator
-    world.store.cases[(11, 4)] = make_case(case_no=4, action="timeout", target_id=50)
+    boss = FakeMember(50, position=9, log=world.log)  # above the moderator
+    boss.timed_out_until = STAMP
+    world.guild.known[50] = boss
+    world.store.cases[(11, 4)] = make_case(
+        case_no=4, action="timeout", target_id=50, expires_at=STAMP
+    )
     ctx = ctx_for(world)
 
     run(world, ctx, "caserevoke", 4, "")
@@ -1236,8 +1243,12 @@ def test_a_revoke_that_discord_refuses_speaks_german_and_so_does_a_refusal(world
     run(world, ctx, "caserevoke", 4, "")
     assert text(ctx).startswith("Discord hat abgelehnt")
 
-    world.guild.known[50] = FakeMember(50, position=9, log=world.log)
-    world.store.cases[(11, 5)] = make_case(case_no=5, action="timeout", target_id=50)
+    boss = FakeMember(50, position=9, log=world.log)
+    boss.timed_out_until = STAMP
+    world.guild.known[50] = boss
+    world.store.cases[(11, 5)] = make_case(
+        case_no=5, action="timeout", target_id=50, expires_at=STAMP
+    )
     ctx = german(ctx_for(world))
     run(world, ctx, "caserevoke", 5, "")
     assert text(ctx).startswith("Das kannst du bei niemandem tun")
@@ -1330,8 +1341,12 @@ def test_every_answer_of_the_form_is_in_the_moderators_language(world: Any) -> N
 
 
 def test_a_moderator_without_the_needed_permission_is_told_which_one(world: Any) -> None:
-    world.guild.known[50] = FakeMember(50, position=1, log=world.log)
-    world.store.cases[(11, 4)] = make_case(case_no=4, action="timeout", target_id=50)
+    sleeper = FakeMember(50, position=1, log=world.log)
+    sleeper.timed_out_until = STAMP
+    world.guild.known[50] = sleeper
+    world.store.cases[(11, 4)] = make_case(
+        case_no=4, action="timeout", target_id=50, expires_at=STAMP
+    )
     only_messages = discord.Permissions(manage_messages=True)
 
     ctx = ctx_for(world, permissions=only_messages)
@@ -1366,3 +1381,171 @@ def test_a_non_moderator_is_refused_privately_and_in_their_language_by_view_case
     ((_, _, kwargs),) = interaction.sent
     assert kwargs["ephemeral"] is True
     assert kwargs["embed"].description == "Nur Moderatoren sehen Falldaten."
+
+
+# ------------------------------------------------------------- review fixes (#233)
+
+
+def timed_out(world: Any, until: datetime | None, case_ends: datetime | None = STAMP) -> FakeMember:
+    member = FakeMember(50, position=1, log=world.log)
+    member.timed_out_until = until
+    world.guild.known[50] = member
+    world.store.cases[(11, 4)] = make_case(
+        case_no=4, action="timeout", target_id=50, expires_at=case_ends
+    )
+    return member
+
+
+@pytest.mark.parametrize(
+    "until",
+    [None, STAMP + timedelta(days=1), STAMP - timedelta(minutes=5)],
+    ids=["ended", "replaced-by-a-longer-one", "replaced-by-a-shorter-one"],
+)
+def test_revoking_an_old_timeout_never_cuts_short_a_different_one(world: Any, until: Any) -> None:
+    member = timed_out(world, until)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    assert member.timeouts == [] and world.store.opened == []
+    assert text(ctx) == (
+        "Revoked case #4. Their timeout had already ended or was replaced by a newer one, "
+        "so nothing was lifted."
+    )
+    assert world.store.revoked_cases == [(11, 4)]
+
+
+def test_a_timeout_end_within_the_tolerance_still_counts_as_the_same_one(world: Any) -> None:
+    member = timed_out(world, STAMP + timedelta(seconds=59))
+
+    run(world, ctx_for(world), "caserevoke", 4, "")
+
+    assert member.timeouts == [(None, {"reason": "Mod (60): Case #4 revoked"})]
+
+
+def test_a_timeout_end_just_beyond_the_tolerance_is_a_different_timeout(world: Any) -> None:
+    member = timed_out(world, STAMP + timedelta(seconds=61))
+
+    run(world, ctx_for(world), "caserevoke", 4, "")
+
+    assert member.timeouts == []
+
+
+def test_a_timeout_case_without_an_end_cannot_be_matched_to_a_running_timeout(world: Any) -> None:
+    member = timed_out(world, STAMP, case_ends=None)
+
+    run(world, ctx_for(world), "caserevoke", 4, "")
+
+    assert member.timeouts == [] and world.store.revoked_cases == [(11, 4)]
+
+
+def test_a_ban_the_person_is_no_longer_under_can_still_be_closed(world: Any) -> None:
+    world.store.cases[(11, 4)] = make_case(case_no=4, action="ban", target_id=50)
+    world.guild.unban_error = discord.NotFound(cast("Any", Named(status=404, reason="x")), "none")
+    ctx = ctx_for(world)
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    assert (
+        text(ctx) == "Revoked case #4. They are not banned any more, so there was nothing to lift."
+    )
+    assert world.store.revoked_cases == [(11, 4)] and world.store.opened == []
+
+
+def test_a_revoke_that_loses_a_race_says_the_case_has_already_ended(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.store.cases[(11, 4)] = make_case(case_no=4, action="warn")
+
+    async def lost(guild_id: int, case_no: int) -> None:
+        return None
+
+    monkeypatch.setattr(world.store, "revoke_case", lost)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    assert text(ctx) == "Only an active warning, note, timeout or ban can be revoked."
+
+
+@pytest.mark.parametrize(
+    ("permissions", "case_moderator", "allowed"),
+    [
+        (discord.Permissions(manage_messages=True), 77, False),
+        (discord.Permissions(manage_messages=True), 60, True),
+        (discord.Permissions(manage_messages=True, manage_guild=True), 77, True),
+        (discord.Permissions(moderate_members=True), 77, True),
+    ],
+    ids=["purge-only", "own-case", "manage-server", "moderate-members"],
+)
+def test_who_may_revoke_a_warning_or_note(
+    world: Any, permissions: discord.Permissions, case_moderator: int, allowed: bool
+) -> None:
+    world.store.cases[(11, 4)] = make_case(case_no=4, action="note", moderator_id=case_moderator)
+    ctx = ctx_for(world, permissions=permissions)
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    assert (world.store.revoked_cases == [(11, 4)]) is allowed
+    if not allowed:
+        assert text(ctx) == (
+            "Only someone who can warn (Moderate Members), the moderator who made the case, or "
+            "someone with Manage Server can revoke a warning or note."
+        )
+
+
+def test_the_refusal_to_revoke_speaks_german(world: Any) -> None:
+    world.store.cases[(11, 4)] = make_case(case_no=4, action="warn", moderator_id=77)
+    ctx = german(ctx_for(world, permissions=discord.Permissions(manage_messages=True)))
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    assert text(ctx).startswith("Eine Verwarnung oder Notiz heben nur auf")
+
+
+def test_a_revoke_redraws_the_mod_log_post_as_revoked(world: Any) -> None:
+    case = make_case(case_no=4, action="warn", log_message_id=999)
+    world.store.cases[(11, 4)] = case
+    channel = LogChannel()
+    world.bot.channels[555] = channel
+    world.bot.guild_settings = FakeSettingsCache(GuildSettings(11, mod_log_channel_id=555))
+
+    async def revoke(guild_id: int, case_no: int) -> Any:
+        from dataclasses import replace
+
+        return replace(case, status="revoked")
+
+    world.store.revoke_case = revoke
+    ctx = ctx_for(world)
+
+    run(world, ctx, "caserevoke", 4, "")
+
+    ((message_id, sent),) = channel.edits
+    assert message_id == 999
+    assert {f.name: f.value for f in sent["embed"].fields}["Status"] == "Revoked"
+
+
+def test_a_timeout_end_exactly_at_the_tolerance_is_still_the_same_timeout(world: Any) -> None:
+    member = timed_out(world, STAMP + timedelta(seconds=cases_module.TIMEOUT_MATCH))
+
+    run(world, ctx_for(world), "caserevoke", 4, "")
+
+    assert member.timeouts != []
+
+
+def test_the_nothing_to_lift_notes_speak_german(world: Any) -> None:
+    timed_out(world, None)
+    ctx = german(ctx_for(world))
+    run(world, ctx, "caserevoke", 4, "")
+    assert text(ctx) == (
+        "Fall #4 aufgehoben. Die Stummschaltung war schon beendet oder durch eine neuere "
+        "ersetzt, es wurde also nichts aufgehoben."
+    )
+
+    world.store.cases[(11, 6)] = make_case(case_no=6, action="ban", target_id=51)
+    world.guild.unban_error = discord.NotFound(cast("Any", Named(status=404, reason="x")), "none")
+    ctx = german(ctx_for(world))
+    run(world, ctx, "caserevoke", 6, "")
+    assert text(ctx) == (
+        "Fall #6 aufgehoben. Die Person ist nicht mehr gebannt, es gab also nichts aufzuheben."
+    )

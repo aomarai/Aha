@@ -650,7 +650,7 @@ def test_a_case_with_no_post_or_no_mod_log_has_nothing_to_redraw() -> None:
     assert channel.asked == []
 
 
-@pytest.mark.parametrize("error", [discord.Forbidden, discord.NotFound])
+@pytest.mark.parametrize("error", [discord.Forbidden, discord.NotFound, discord.HTTPException])
 def test_a_post_that_cannot_be_edited_is_reported_not_raised(
     error: type[discord.HTTPException], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -658,5 +658,17 @@ def test_a_post_that_cannot_be_edited_is_reported_not_raised(
 
     with caplog.at_level(logging.WARNING, logger="aha.modlog"):
         done = refresh(make_case(log_message_id=9), 555, channel)
+
+    assert done is False and caplog.messages == ["Could not update a case in the mod log"]
+
+
+def test_a_channel_that_cannot_hold_messages_is_reported_not_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def fetch(channel_id: int) -> Any:
+        return Named()  # a category or forum: no get_partial_message
+
+    with caplog.at_level(logging.WARNING, logger="aha.modlog"):
+        done = asyncio.run(modlog.refresh_post(make_case(log_message_id=9), 555, fetch, "en-US"))
 
     assert done is False and caplog.messages == ["Could not update a case in the mod log"]
