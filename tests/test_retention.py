@@ -200,7 +200,12 @@ def test_setup_registers_the_handler_and_counts_deletions_in_the_metric() -> Non
 
     (cog,) = bot.cogs
     assert registered == [(KIND, cog.sweep.run)]
-    assert set(cog.sweep.sweepers) == {"summarize_usage", "data_exports", "mod_cases"}
+    assert set(cog.sweep.sweepers) == {
+        "summarize_usage",
+        "data_exports",
+        "mod_cases",
+        "mod_pending",
+    }
     cog.sweep._on_deleted("summarize_usage", 3)
     assert bot.counted == [("summarize_usage", 3)]
 

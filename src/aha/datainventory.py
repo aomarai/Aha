@@ -155,6 +155,19 @@ INVENTORY: dict[str, TableData] = {
         policy="rolling:365d",
         swept_by="retention_sweep",
     ),
+    "mod_pending": TableData(
+        user_column="actor_id",
+        guild_column="guild_id",
+        retention=(
+            "a kick, ban or softban waits for its confirm button for 2 minutes and is deleted when "
+            "the button is used; an unused one is deleted by the daily clean-up; it holds the "
+            "moderator's and the member's ids and the typed reason; deleted at once by /forgetme "
+            "(either side) and with a server's data"
+        ),
+        purpose="to confirm a sanction before it is carried out",
+        policy="rolling:1d",
+        swept_by="retention_sweep",
+    ),
     "mod_case_counters": TableData(
         user_column=None,
         guild_column="guild_id",

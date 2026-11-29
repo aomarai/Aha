@@ -268,3 +268,74 @@ def test_the_command_is_admin_only_and_registered() -> None:
     asyncio.run(modsetup_setup(cast("Any", bot)))
     assert [type(cog) for cog in bot.cogs] == [ModSetup]
     assert modsetup.MAX_ROLES == 10
+
+
+def test_the_member_counts_are_read_with_a_get_for_the_servers_own_id() -> None:
+    bot = FakeBot(counts={})
+    run(ModSetup(cast("Any", bot)), _ctx(_guild(modperms.invite_permissions(), [])))
+
+    (route,) = bot.requests
+    assert (route.method, route.url) == (
+        "GET",
+        "https://discord.com/api/v10/guilds/11/roles/member-counts",
+    )
+
+
+def test_the_role_order_field_is_a_wide_one_in_every_state() -> None:
+    for counts, roles in (
+        ({}, []),  # nothing in the way
+        (http_error(), []),  # unknown
+        ({"3": 1}, [Role(3, 9)]),  # a role above Aha
+    ):
+        ctx = _ctx(_guild(modperms.invite_permissions(), roles))
+        run(ModSetup(cast("Any", FakeBot(counts=counts))), ctx)
+
+        field = next(f for f in _embed(ctx).fields if f.name == "Role order")
+        assert field.inline is False
+
+
+def test_exactly_the_most_roles_that_fit_are_listed_without_a_more_line() -> None:
+    roles = [Role(100 + i, 10 + i) for i in range(MAX_ROLES)]
+    counts = {str(role.id): 1 for role in roles}
+    ctx = _ctx(_guild(modperms.invite_permissions(), roles))
+
+    run(ModSetup(cast("Any", FakeBot(counts=counts))), ctx)
+
+    value = {field.name: field.value for field in _embed(ctx).fields}["Role order"]
+    assert value is not None and "more" not in value
+    assert value.count("<@&1") == MAX_ROLES
+
+
+def test_the_whole_report_speaks_german() -> None:
+    roles = [Role(3, 9)]
+    ctx = _ctx(_guild(discord.Permissions.none(), roles))
+    ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+    run(ModSetup(cast("Any", FakeBot(counts={"3": 1}))), ctx)
+    fields = {f.name: f.value for f in _embed(ctx).fields}
+    assert fields["Rollenreihenfolge"] is not None
+    assert fields["Rollenreihenfolge"].startswith("Ahas höchste Rolle ist <@&900>.")
+
+    many = [Role(100 + i, 10 + i) for i in range(MAX_ROLES + 2)]
+    ctx = _ctx(_guild(modperms.invite_permissions(), many))
+    ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+    run(ModSetup(cast("Any", FakeBot(counts={str(r.id): 1 for r in many}))), ctx)
+    listed = {f.name: f.value for f in _embed(ctx).fields}["Rollenreihenfolge"]
+    assert listed is not None and listed.endswith("…und 2 weitere")
+
+    for counts, expected in (
+        ({}, "Ahas Rolle steht über jeder Rolle mit Mitgliedern"),
+        (http_error(), "Discord hat nicht verraten"),
+    ):
+        ctx = _ctx(_guild(modperms.invite_permissions(), []))
+        ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+        run(ModSetup(cast("Any", FakeBot(counts=counts))), ctx)
+        value = {f.name: f.value for f in _embed(ctx).fields}["Rollenreihenfolge"]
+        assert value is not None and value.startswith(expected)
+
+
+def test_setup_keeps_the_bot_in_the_cog() -> None:
+    bot = FakeBot()
+
+    asyncio.run(modsetup_setup(cast("Any", bot)))
+
+    assert bot.cogs[0].bot is bot

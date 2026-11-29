@@ -13,8 +13,9 @@ against a real PostgreSQL (tests/test_postgres_integration.py) and excluded from
 from __future__ import annotations
 
 import json
+import secrets
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from aha.db import Database
@@ -22,11 +23,13 @@ from aha.db import Database
 __all__ = [
     "ACTIONS",
     "DEFAULT_RETENTION_DAYS",
+    "PENDING_WINDOW",
     "REASON_LIMIT",
     "SOURCES",
     "STATUSES",
     "Case",
     "ModCaseStore",
+    "Pending",
 ]
 
 #: What a case can record, in the order the table's check constraint lists them.
@@ -55,6 +58,9 @@ REASON_LIMIT = 512
 #: How long a server keeps cases unless it chose otherwise (``guild_settings.mod_retention_days``).
 DEFAULT_RETENTION_DAYS = 365
 
+#: How long a confirmation waits for its button.
+PENDING_WINDOW = timedelta(minutes=2)
+
 _COLUMNS = (
     "guild_id, case_no, action, target_id, moderator_id, reason, duration_s, expires_at, status, "
     "source, channel_id, audit_entry_id, log_message_id, job_id, created_at"
@@ -82,6 +88,21 @@ class Case:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """A kick, ban or softban waiting for its confirm button."""
+
+    nonce: str
+    guild_id: int
+    actor_id: int
+    target_id: int
+    action: str
+    reason: str
+    duration_s: int | None
+    delete_seconds: int
+    expires_at: datetime
+
+
 def _case(row: Any) -> Case:
     return Case(**{name: row[name] for name in Case.__dataclass_fields__})
 
@@ -107,6 +128,8 @@ class ModCaseStore:
         audit_entry_id: int | None = None,
         job_kind: str | None = None,
         job_run_at: datetime | None = None,
+        job_user_id: int | None = None,
+        close_bans: bool = False,
     ) -> Case | None:
         """Record a case and return it, or ``None`` when ``audit_entry_id`` was already recorded.
 
@@ -128,6 +151,8 @@ class ModCaseStore:
                 audit_entry_id,
                 job_kind,
                 job_run_at,
+                job_user_id,
+                close_bans,
             )
         except _DuplicateError:
             return None
@@ -146,6 +171,8 @@ class ModCaseStore:
         audit_entry_id: int | None,
         job_kind: str | None,
         job_run_at: datetime | None,
+        job_user_id: int | None,
+        close_bans: bool,
     ) -> Case | None:
         async with self._db.acquire() as conn, conn.transaction():
             if audit_entry_id is not None:
@@ -156,6 +183,10 @@ class ModCaseStore:
                 )
                 if seen:
                     return None
+            if close_bans and target_id is not None:
+                # Same transaction as the insert: a new ban or an unban supersedes the earlier
+                # ban cases, so a stale temporary-ban job can never lift what came after it.
+                await _revoke_bans(conn, guild_id, target_id)
             number = int(
                 await conn.fetchval(
                     "INSERT INTO mod_case_counters (guild_id, last_case) VALUES ($1, 1) "
@@ -185,11 +216,12 @@ class ModCaseStore:
                 raise _DuplicateError
             if job_kind is not None and job_run_at is not None:
                 job_id = await conn.fetchval(
-                    "INSERT INTO scheduled_jobs (kind, run_at, guild_id, payload) "
-                    "VALUES ($1, $2, $3, $4::jsonb) RETURNING id",
+                    "INSERT INTO scheduled_jobs (kind, run_at, guild_id, user_id, payload) "
+                    "VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING id",
                     job_kind,
                     job_run_at,
                     guild_id,
+                    job_user_id,
                     json.dumps({"case_no": number}),
                 )
                 row = await conn.fetchrow(
@@ -300,6 +332,11 @@ class ModCaseStore:
             )
         return True
 
+    async def revoke_bans(self, guild_id: int, user_id: int) -> int:
+        """Close every active ban case of a member after an unban, and drop their end jobs."""
+        async with self._db.acquire() as conn, conn.transaction():
+            return await _revoke_bans(conn, guild_id, user_id)
+
     async def active_temporary_bans(
         self, user_id: int, now: datetime
     ) -> list[tuple[int, datetime]]:
@@ -313,6 +350,69 @@ class ModCaseStore:
                 now,
             )
         return [(row["guild_id"], row["expires_at"]) for row in rows]
+
+    # -- confirmations ----------------------------------------------------------------------
+
+    async def create_pending(
+        self,
+        guild_id: int,
+        actor_id: int,
+        target_id: int,
+        action: str,
+        *,
+        reason: str,
+        duration_s: int | None,
+        delete_seconds: int,
+        expires_at: datetime,
+    ) -> str:
+        """Park a request until its confirm button is pressed; returns the nonce for its id."""
+        nonce = secrets.token_hex(8)
+        async with self._db.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO mod_pending (nonce, guild_id, actor_id, target_id, action, reason, "
+                "duration_s, delete_seconds, expires_at) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                nonce,
+                guild_id,
+                actor_id,
+                target_id,
+                action,
+                reason,
+                duration_s,
+                delete_seconds,
+                expires_at,
+            )
+        return nonce
+
+    async def take_pending(
+        self, nonce: str, guild_id: int, actor_id: int, now: datetime
+    ) -> Pending | None:
+        """Use a confirmation: return it and delete it, or ``None``.
+
+        ``None`` means unknown, expired, for another server or person, or already used. It is one
+        atomic DELETE, so a double click acts once.
+        """
+        async with self._db.acquire() as conn:
+            row = await conn.fetchrow(
+                "DELETE FROM mod_pending WHERE nonce = $1 AND guild_id = $2 AND actor_id = $3 "
+                "AND expires_at > $4 RETURNING nonce, guild_id, actor_id, target_id, action, "
+                "reason, duration_s, delete_seconds, expires_at",
+                nonce,
+                guild_id,
+                actor_id,
+                now,
+            )
+        return None if row is None else Pending(**dict(row))
+
+    async def sweep_pending(self, limit: int) -> int:
+        """Delete at most ``limit`` expired confirmations; return how many."""
+        async with self._db.acquire() as conn:
+            result: str = await conn.execute(
+                "DELETE FROM mod_pending WHERE nonce IN "
+                "(SELECT nonce FROM mod_pending WHERE expires_at < now() LIMIT $1)",
+                limit,
+            )
+        return int(result.rsplit(" ", 1)[-1])
 
     # -- data protection (#223) ---------------------------------------------------------------
 
@@ -330,7 +430,10 @@ class ModCaseStore:
             anonymised: str = await conn.execute(
                 "UPDATE mod_cases SET moderator_id = NULL WHERE moderator_id = $1", user_id
             )
-        return len(rows) + int(anonymised.rsplit(" ", 1)[-1])
+            waiting: str = await conn.execute(
+                "DELETE FROM mod_pending WHERE actor_id = $1 OR target_id = $1", user_id
+            )
+        return len(rows) + int(anonymised.rsplit(" ", 1)[-1]) + int(waiting.rsplit(" ", 1)[-1])
 
     async def purge_guild(self, guild_id: int) -> int:
         """Delete a server's cases, their jobs and its counter."""
@@ -340,6 +443,7 @@ class ModCaseStore:
             )
             await _delete_jobs(conn, [row["job_id"] for row in rows])
             await conn.execute("DELETE FROM mod_case_counters WHERE guild_id = $1", guild_id)
+            await conn.execute("DELETE FROM mod_pending WHERE guild_id = $1", guild_id)
         return len(rows)
 
     async def count_guild(self, guild_id: int) -> dict[str, int]:
@@ -351,7 +455,14 @@ class ModCaseStore:
             counters = await conn.fetchval(
                 "SELECT count(*) FROM mod_case_counters WHERE guild_id = $1", guild_id
             )
-        return {"mod_cases": int(cases), "mod_case_counters": int(counters)}
+            waiting = await conn.fetchval(
+                "SELECT count(*) FROM mod_pending WHERE guild_id = $1", guild_id
+            )
+        return {
+            "mod_cases": int(cases),
+            "mod_case_counters": int(counters),
+            "mod_pending": int(waiting),
+        }
 
     async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
         """A server's cases and counter, for ``/serverdata export``."""
@@ -362,13 +473,19 @@ class ModCaseStore:
             counters = await conn.fetch(
                 "SELECT guild_id, last_case FROM mod_case_counters WHERE guild_id = $1", guild_id
             )
+            waiting = await conn.fetch(
+                "SELECT guild_id, actor_id, target_id, action, reason, duration_s, delete_seconds, "
+                "expires_at FROM mod_pending WHERE guild_id = $1 ORDER BY expires_at",
+                guild_id,
+            )
         return {
             "mod_cases": [dict(row) for row in cases],
             "mod_case_counters": [dict(row) for row in counters],
+            "mod_pending": [dict(row) for row in waiting],
         }
 
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
-    EXPORTS = frozenset({"mod_cases"})
+    EXPORTS = frozenset({"mod_cases", "mod_pending"})
 
     async def export_user(self, user_id: int) -> dict[str, list[dict[str, Any]]]:
         """Cases about the user, and cases the user handled, for ``/mydata``.
@@ -389,9 +506,15 @@ class ModCaseStore:
                 "ORDER BY guild_id, case_no",
                 user_id,
             )
+            waiting = await conn.fetch(
+                "SELECT guild_id, action, reason, duration_s, delete_seconds, expires_at "
+                "FROM mod_pending WHERE actor_id = $1 ORDER BY expires_at",
+                user_id,
+            )
         return {
             "mod_cases": [{**row, "as": "target"} for row in map(dict, about)]
-            + [{**row, "as": "moderator"} for row in map(dict, handled)]
+            + [{**row, "as": "moderator"} for row in map(dict, handled)],
+            "mod_pending": [dict(row) for row in waiting],
         }
 
     async def sweep(self, limit: int) -> int:
@@ -418,6 +541,25 @@ class ModCaseStore:
 
 class _DuplicateError(Exception):
     """A concurrent insert recorded the same audit entry first (rolls the transaction back)."""
+
+
+async def _revoke_bans(conn: Any, guild_id: int, user_id: int) -> int:
+    """Revoke a member's active ban cases and delete their end jobs; return how many."""
+    # RETURNING would give the *new* job_id (NULL), so read the jobs under a lock first.
+    rows = await conn.fetch(
+        "SELECT case_no, job_id FROM mod_cases WHERE guild_id = $1 AND target_id = $2 "
+        "AND action = 'ban' AND status = 'active' FOR UPDATE",
+        guild_id,
+        user_id,
+    )
+    await conn.execute(
+        "UPDATE mod_cases SET status = 'revoked', job_id = NULL "
+        "WHERE guild_id = $1 AND case_no = ANY($2::integer[])",
+        guild_id,
+        [row["case_no"] for row in rows],
+    )
+    await _delete_jobs(conn, [row["job_id"] for row in rows])
+    return len(rows)
 
 
 async def _delete_jobs(conn: Any, job_ids: list[int | None]) -> None:

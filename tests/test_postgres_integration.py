@@ -1480,6 +1480,7 @@ async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_s
         "scheduled_jobs",
         "mod_cases",  # present but empty: nothing moderated in the fixture
         "mod_case_counters",
+        "mod_pending",
     }
     assert "private" not in json.dumps(exported.tables, default=str)  # no reminder text
     assert [r["user_id"] for r in exported.tables["event_rsvps"]] == [8]
@@ -1697,12 +1698,12 @@ async def test_a_guild_purge_deletes_its_cases_jobs_and_counter_and_only_its(
         cases, 1, expires_at=_later(60), job_kind="mod_expire", job_run_at=_later(60)
     )
     await _case(cases, 2)
-    assert await cases.count_guild(1) == {"mod_cases": 1, "mod_case_counters": 1}
+    assert await cases.count_guild(1) == {"mod_cases": 1, "mod_case_counters": 1, "mod_pending": 0}
 
     assert await cases.purge_guild(1) == 1
 
-    assert await cases.count_guild(1) == {"mod_cases": 0, "mod_case_counters": 0}
-    assert await cases.count_guild(2) == {"mod_cases": 1, "mod_case_counters": 1}
+    assert await cases.count_guild(1) == {"mod_cases": 0, "mod_case_counters": 0, "mod_pending": 0}
+    assert await cases.count_guild(2) == {"mod_cases": 1, "mod_case_counters": 1, "mod_pending": 0}
     assert mine.job_id is not None and await _job(store, mine.job_id) is None
     assert (await _case(cases, 1)).case_no == 1  # a re-invited server starts again
 
@@ -1723,7 +1724,7 @@ async def test_the_exports_show_the_target_everything_but_the_moderator(
     assert "target_id" not in by_role["moderator"]
     assert {row["case_no"] for row in guild["mod_cases"]} == {1, 2}
     assert guild["mod_case_counters"] == [{"guild_id": 1, "last_case": 2}]
-    assert {"mod_cases"} == ModCaseStore.EXPORTS
+    assert {"mod_cases", "mod_pending"} == ModCaseStore.EXPORTS
 
 
 async def test_the_sweep_uses_each_servers_retention_and_keeps_running_sanctions(
@@ -1813,3 +1814,242 @@ async def test_a_revoked_or_expired_case_is_kept_only_for_its_age_not_its_old_en
     assert (
         await cases.get(1, revoked.case_no) is None and await cases.get(1, expired.case_no) is None
     )
+
+
+async def _park(cases: ModCaseStore, **kwargs: Any) -> str:
+    args: dict[str, Any] = {
+        "guild_id": 1,
+        "actor_id": 60,
+        "target_id": 50,
+        "action": "ban",
+        "reason": "raid",
+        "duration_s": 3600,
+        "delete_seconds": 86400,
+        "expires_at": _later(120),
+    }
+    args.update(kwargs)
+    return await cases.create_pending(
+        args.pop("guild_id"),
+        args.pop("actor_id"),
+        args.pop("target_id"),
+        args.pop("action"),
+        **args,
+    )
+
+
+async def test_a_confirmation_is_used_exactly_once_by_the_right_person_in_time(
+    cases: ModCaseStore,
+) -> None:
+    nonce = await _park(cases)
+    now = datetime.now(UTC)
+
+    assert len(nonce) == 16 and nonce != await _park(cases)
+    assert await cases.take_pending(nonce, 2, 60, now) is None  # another server
+    assert await cases.take_pending(nonce, 1, 61, now) is None  # another person
+    assert await cases.take_pending(nonce, 1, 60, _later(600)) is None  # expired, and gone
+    again = await _park(cases)
+
+    taken = await cases.take_pending(again, 1, 60, now)
+
+    assert taken is not None
+    assert (taken.action, taken.target_id, taken.reason, taken.duration_s) == (
+        "ban",
+        50,
+        "raid",
+        3600,
+    )
+    assert taken.delete_seconds == 86400 and taken.guild_id == 1 and taken.actor_id == 60
+    assert await cases.take_pending(again, 1, 60, now) is None  # a double click acts once
+
+
+async def test_a_double_click_races_to_exactly_one_winner(cases: ModCaseStore) -> None:
+    nonce = await _park(cases)
+    now = datetime.now(UTC)
+
+    results = await asyncio.gather(*(cases.take_pending(nonce, 1, 60, now) for _ in range(8)))
+
+    assert len([r for r in results if r is not None]) == 1
+
+
+async def test_the_database_refuses_a_confirmation_for_an_action_that_needs_none(
+    cases: ModCaseStore,
+) -> None:
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _park(cases, action="warn")
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _park(cases, delete_seconds=604801)
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _park(cases, reason="x" * 513)
+
+
+async def test_the_sweep_deletes_only_expired_confirmations(cases: ModCaseStore) -> None:
+    live = await _park(cases)
+    dead = [await _park(cases, expires_at=_later(-60)) for _ in range(3)]
+    now = datetime.now(UTC)
+
+    assert await cases.sweep_pending(2) == 2
+    assert await cases.sweep_pending(2) == 1
+    assert await cases.sweep_pending(2) == 0
+
+    assert await cases.take_pending(live, 1, 60, now) is not None
+    assert dead  # all gone
+
+
+async def test_forgetting_a_person_also_deletes_confirmations_they_are_part_of(
+    cases: ModCaseStore,
+) -> None:
+    as_actor = await _park(cases, actor_id=7, target_id=50)
+    as_target = await _park(cases, actor_id=60, target_id=7)
+    other = await _park(cases, actor_id=60, target_id=50)
+
+    assert await cases.purge_user(7) == 2
+
+    now = datetime.now(UTC)
+    assert await cases.take_pending(as_actor, 1, 7, now) is None
+    assert await cases.take_pending(as_target, 1, 60, now) is None
+    assert await cases.take_pending(other, 1, 60, now) is not None
+
+
+async def test_a_servers_confirmations_are_counted_exported_and_deleted_with_it(
+    cases: ModCaseStore,
+) -> None:
+    await _park(cases, guild_id=1)
+    await _park(cases, guild_id=2)
+
+    assert (await cases.count_guild(1))["mod_pending"] == 1
+    exported = (await cases.export_guild(1))["mod_pending"]
+    assert [(row["actor_id"], row["target_id"], row["action"]) for row in exported] == [
+        (60, 50, "ban")
+    ]
+    await cases.purge_guild(1)
+    assert (await cases.count_guild(1))["mod_pending"] == 0
+    assert (await cases.count_guild(2))["mod_pending"] == 1
+
+
+async def test_the_export_shows_a_moderator_their_own_waiting_confirmations_only(
+    cases: ModCaseStore,
+) -> None:
+    await _park(cases, actor_id=7, target_id=50, reason="mine")
+    await _park(cases, actor_id=60, target_id=7, reason="about me")
+
+    waiting = (await cases.export_user(7))["mod_pending"]
+
+    assert [row["reason"] for row in waiting] == ["mine"]
+    assert "target_id" not in waiting[0] and "actor_id" not in waiting[0]
+
+
+async def test_a_temporary_ban_job_carries_the_banned_persons_id(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    opened = await _case(
+        cases,
+        action="ban",
+        expires_at=_later(3600),
+        job_kind="mod_unban",
+        job_run_at=_later(3600),
+        job_user_id=50,
+    )
+
+    assert opened.job_id is not None
+    job = await _job(store, opened.job_id)
+    assert (job["guild_id"], job["user_id"], job["kind"]) == (1, 50, "mod_unban")
+    assert await store.purge_user(50) == 1  # /forgetme's job purge finds it
+
+
+async def test_unbanning_closes_every_active_ban_case_of_that_person_and_their_jobs(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    temp = await _case(
+        cases,
+        action="ban",
+        expires_at=_later(3600),
+        job_kind="mod_unban",
+        job_run_at=_later(3600),
+        job_user_id=50,
+    )
+    permanent = await _case(cases, action="ban")
+    done = await _case(cases, action="ban")
+    await cases.set_status(1, done.case_no, "expired")
+    warn = await _case(cases, action="warn")
+    other_person = await _case(cases, action="ban", target_id=51)
+    other_guild = await _case(cases, 2, action="ban")
+
+    assert await cases.revoke_bans(1, 50) == 2
+
+    for number in (temp.case_no, permanent.case_no):
+        got = await cases.get(1, number)
+        assert got is not None and (got.status, got.job_id) == ("revoked", None)
+    assert await _status(cases, 1, done.case_no) == "expired"
+    assert await _status(cases, 1, warn.case_no) == "active"
+    assert await _status(cases, 1, other_person.case_no) == "active"
+    assert await _status(cases, 2, other_guild.case_no) == "active"
+    assert temp.job_id is not None and await _job(store, temp.job_id) is None
+    assert await cases.revoke_bans(1, 50) == 0
+
+
+async def test_the_new_moderation_settings_default_on_and_can_be_switched(
+    settings_store: GuildSettingsStore,
+) -> None:
+    await settings_store.set_mod_retention(5, 90, by=7)
+    row = await settings_store.get(5)
+    assert row is not None and (row.mod_dm, row.mod_require_reason) == (True, True)
+
+    await settings_store.set_mod_flag(5, "mod_dm", False, by=7)
+    await settings_store.set_mod_flag(5, "mod_require_reason", False, by=7)
+    await settings_store.set_mod_flag(6, "mod_dm", False, by=7)  # creates the row
+
+    row = await settings_store.get(5)
+    assert row is not None and (row.mod_dm, row.mod_require_reason) == (False, False)
+    other = await settings_store.get(6)
+    assert other is not None and (other.mod_dm, other.mod_require_reason) == (False, True)
+    with pytest.raises(ValueError, match="log_channel_id"):
+        await settings_store.set_mod_flag(5, "log_channel_id", True, by=7)
+
+
+async def _status(cases: ModCaseStore, guild: int, number: int) -> str:
+    got = await cases.get(guild, number)
+    assert got is not None
+    return got.status
+
+
+async def test_a_new_ban_supersedes_the_earlier_ones_and_their_end_jobs_atomically(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    first = await _case(
+        cases,
+        action="ban",
+        expires_at=_later(3600),
+        job_kind="mod_unban",
+        job_run_at=_later(3600),
+        job_user_id=50,
+    )
+    assert first.job_id is not None
+
+    second = await _case(cases, action="ban", close_bans=True)  # permanent, a week later
+
+    assert await _status(cases, 1, first.case_no) == "revoked"
+    assert await _job(store, first.job_id) is None  # the stale job can no longer lift it
+    assert second.status == "active"
+    other = await _case(cases, action="ban", target_id=51, close_bans=True)
+    assert await _status(cases, 1, second.case_no) == "active"  # other people are untouched
+    assert other.case_no == 3
+
+
+async def test_an_unban_case_closes_the_ban_cases_in_its_own_transaction(
+    cases: ModCaseStore,
+) -> None:
+    ban = await _case(cases, action="ban")
+
+    unban = await _case(cases, action="unban", close_bans=True)
+
+    assert await _status(cases, 1, ban.case_no) == "revoked"
+    assert await _status(cases, 1, unban.case_no) == "active"
+
+
+async def test_without_close_bans_earlier_bans_are_left_alone(cases: ModCaseStore) -> None:
+    ban = await _case(cases, action="ban")
+
+    await _case(cases, action="warn")
+    await _case(cases, action="kick")
+
+    assert await _status(cases, 1, ban.case_no) == "active"

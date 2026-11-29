@@ -11,7 +11,10 @@ from typing import Any
 
 from aha.db import Database
 
-__all__ = ["GuildSettings", "GuildSettingsStore"]
+__all__ = ["MOD_FLAGS", "GuildSettings", "GuildSettingsStore"]
+
+#: The yes/no moderation settings, by column.
+MOD_FLAGS = frozenset({"mod_dm", "mod_require_reason"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +29,10 @@ class GuildSettings:
     summaries_enabled: bool = False
     #: Days a moderation case is kept (30 to 730).
     mod_retention_days: int = 365
+    #: Whether a sanctioned person gets a message saying so (warn, timeout, kick, ban).
+    mod_dm: bool = True
+    #: Whether kick, ban and softban need a reason.
+    mod_require_reason: bool = True
 
 
 class GuildSettingsStore:
@@ -39,7 +46,7 @@ class GuildSettingsStore:
         async with self._db.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT locale, disabled_commands, log_channel_id, summaries_enabled, "
-                "mod_retention_days "
+                "mod_retention_days, mod_dm, mod_require_reason "
                 "FROM guild_settings "
                 "WHERE guild_id = $1",
                 guild_id,
@@ -53,6 +60,8 @@ class GuildSettingsStore:
             log_channel_id=row["log_channel_id"],
             summaries_enabled=row["summaries_enabled"],
             mod_retention_days=row["mod_retention_days"],
+            mod_dm=row["mod_dm"],
+            mod_require_reason=row["mod_require_reason"],
         )
 
     async def set_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
@@ -88,6 +97,20 @@ class GuildSettingsStore:
                 "SET mod_retention_days = $2, updated_by = $3, updated_at = now()",
                 guild_id,
                 days,
+                by,
+            )
+
+    async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
+        """Set ``mod_dm`` or ``mod_require_reason`` (the column name is checked, never typed)."""
+        if column not in MOD_FLAGS:
+            raise ValueError(column)
+        async with self._db.acquire() as conn:
+            await conn.execute(
+                f"INSERT INTO guild_settings (guild_id, {column}, updated_by) "
+                f"VALUES ($1, $2, $3) ON CONFLICT (guild_id) DO UPDATE "
+                f"SET {column} = $2, updated_by = $3, updated_at = now()",
+                guild_id,
+                value,
                 by,
             )
 
@@ -138,7 +161,8 @@ class GuildSettingsStore:
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT guild_id, locale, disabled_commands, log_channel_id, summaries_enabled, "
-                "mod_retention_days, updated_at, updated_by FROM guild_settings "
+                "mod_retention_days, mod_dm, mod_require_reason, updated_at, updated_by "
+                "FROM guild_settings "
                 "WHERE guild_id = $1",
                 guild_id,
             )
