@@ -77,7 +77,7 @@ class MyData(commands.Cog):
         try:
             export = await collect([store(db) for store in EXPORTERS], ctx.author.id)
             limit = ctx.guild.filesize_limit if ctx.guild is not None else DM_FILE_LIMIT
-            documents = render(export, ctx.author.id, utcnow(), limit)
+            documents = render(export, utcnow(), limit, user_id=ctx.author.id)
         except Exception:
             # Not the person's fault: give the slot back so they can try again.
             log.exception("Could not build a data export")

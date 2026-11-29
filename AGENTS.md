@@ -202,6 +202,12 @@ every change must keep:
   `tests/test_datainventory.py`. Time-limited rows are deleted by the daily `retention_sweep`
   (`aha.retention`, `aha.cogs.retention.sweepers`); per server, never across servers; no automatic
   action without an admin opt-in; no privileged intent without a decision record.
+- Server data (`cogs/serverdata.py`, `aha.guilddata`, #228): `/serverdata export|delete` for the owner
+  or an Administrator only (checked from the interaction, and again on the confirm button). A scope
+  names features (`aha.guilddata.SCOPE_TABLES`); every table in `GUILD_TABLES` must be in the `all`
+  scope (a test), and each store has `count_guild`, `export_guild` and `purge_guild`. Export a
+  person's own data the same way: every table in `USER_TABLES` needs a store with `export_user`
+  and an entry in `aha.dataexport.EXPORTERS` (`/mydata`, #225; a test compares the two lists).
 - Deleting a person's data: `/forgetme` (`cogs/forget.py`, `aha.privacy`) purges every table with a
   user column. A new table must be added to `aha.privacy.USER_TABLES` / `GUILD_TABLES` and get a purge
   method, or `tests/test_datainventory.py` fails. Its confirm button is a persistent `DynamicItem`

@@ -16,7 +16,7 @@ BIG = 1_234_567_890_123_456_789  # a Discord id: too large for a JavaScript numb
 
 
 def _document(export: Export, limit: int = 1_000_000) -> dict[str, Any]:
-    (document,) = render(export, BIG, NOW, limit)
+    (document,) = render(export, NOW, limit, user_id=BIG)
     return cast("dict[str, Any]", json.loads(document))
 
 
@@ -99,7 +99,7 @@ def test_times_become_iso_text_and_ids_beyond_javascript_precision_become_string
 
 
 def test_text_is_written_as_utf8_not_escaped() -> None:
-    (document,) = render(Export({"t": [{"text": "Grüße"}]}), 1, NOW, 100_000)
+    (document,) = render(Export({"t": [{"text": "Grüße"}]}), NOW, 100_000, user_id=1)
 
     assert "Grüße".encode() in document
 
@@ -123,7 +123,7 @@ def test_a_large_export_is_split_into_documents_that_each_fit_and_together_hold_
     export = Export({"t": rows})
     limit = 6000
 
-    documents = render(export, 7, NOW, limit)
+    documents = render(export, NOW, limit, user_id=7)
 
     assert len(documents) > 1
     assert all(len(document) <= limit for document in documents)
@@ -144,14 +144,14 @@ def test_a_single_document_has_no_part_numbers() -> None:
 def test_a_row_bigger_than_the_limit_still_gets_its_own_document() -> None:
     export = Export({"t": [{"text": "y" * 500}, {"text": "z" * 500}]})
 
-    documents = render(export, 1, NOW, 100)
+    documents = render(export, NOW, 100, user_id=1)
 
     assert len(documents) == 2
     assert all(json.loads(document)["tables"]["t"] for document in documents)
 
 
 def test_an_empty_export_is_still_one_valid_document() -> None:
-    assert len(render(Export({}), 1, NOW, 100)) == 1
+    assert len(render(Export({}), NOW, 100, user_id=1)) == 1
 
 
 def test_collect_merges_what_every_store_returns() -> None:
@@ -188,7 +188,7 @@ def test_every_part_fits_the_limit_when_measured_as_the_real_utf8_document() -> 
     ]
     limit = 100_000
 
-    documents = render(Export({"voice_queue": rows}), 7, NOW, limit)
+    documents = render(Export({"voice_queue": rows}), NOW, limit, user_id=7)
 
     assert len(documents) > 3
     assert all(len(document) <= limit for document in documents)  # bytes, not characters
@@ -201,7 +201,7 @@ def test_every_part_fits_the_limit_when_measured_as_the_real_utf8_document() -> 
 def test_the_parts_keep_the_order_of_the_rows() -> None:
     rows = [{"id": n, "text": "y" * 100} for n in range(200)]
 
-    documents = render(Export({"t": rows}), 7, NOW, 5000)
+    documents = render(Export({"t": rows}), NOW, 5000, user_id=7)
 
     ids = [
         r["id"] for document in documents for r in json.loads(document)["tables"]["t"][NO_SERVER]

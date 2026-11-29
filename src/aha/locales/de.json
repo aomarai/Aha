@@ -227,7 +227,30 @@
     "mydata.limited": "Du hast deine Daten gerade erst exportiert. Du kannst es {when} wieder tun.",
     "mydata.failed": "Beim Sammeln deiner Daten ist etwas schiefgelaufen, und es wurde nichts gesendet. Bitte versuche es gleich noch einmal.",
     "mydata.summary": "Hier sind deine Daten: {rows} Zeile(n) auf {servers} Server(n). Die Datei listet sie nach Tabelle und dann nach Server auf (`none` für alles ohne Server). Nur du kannst sie sehen. `/forgetme` löscht sie.",
-    "mydata.send_failed": "Aha konnte deine Daten nicht senden (Discord hat den Upload abgelehnt). Eine Datei, die doch angekommen ist, ist unvollständig. Bitte versuche es gleich noch einmal."
+    "mydata.send_failed": "Aha konnte deine Daten nicht senden (Discord hat den Upload abgelehnt). Eine Datei, die doch angekommen ist, ist unvollständig. Bitte versuche es gleich noch einmal.",
+    "serverdata.unavailable": "Aha speichert in dieser Installation keine Daten in einer Datenbank, es gibt hier also nichts zu exportieren oder zu löschen.",
+    "serverdata.denied": "Das können nur der Besitzer des Servers oder Administratoren.",
+    "serverdata.not_yours": "Diese Bestätigung gehört dir nicht.",
+    "serverdata.expired": "Diese Bestätigung ist abgelaufen. Führe `/serverdata` erneut aus.",
+    "serverdata.scheduled": "Erledigt. Das Löschen ist eingeplant und dauert höchstens eine Minute. Es lässt sich nicht rückgängig machen.",
+    "serverdata.failed": "Beim Sammeln der Daten ist etwas schiefgelaufen, und es wurde nichts gesendet. Bitte versuche es gleich noch einmal.",
+    "serverdata.nothing": "Aha speichert in diesem Bereich nichts für diesen Server.",
+    "serverdata.title": "Die Daten dieses Servers löschen?",
+    "serverdata.button": "Endgültig löschen",
+    "serverdata.export": "Das speichert Aha für diesen Server: {rows} Zeile(n). Nutzer-IDs stehen so, wie sie gespeichert sind. Der Text einer Erinnerung gehört der Person, die sie gesetzt hat, und ist nicht enthalten. Nur du siehst das.",
+    "serverdata.confirm": "Das löscht **{scope}** für diesen Server endgültig, {rows} Zeile(n):\n{counts}\n\nEs lässt sich nicht rückgängig machen, und `/forgetme` und `/mydata` der einzelnen Personen bleiben unberührt. Drücke den Button innerhalb von {seconds} Sekunden zur Bestätigung.",
+    "serverdata.scope.all": "alles, was Aha speichert",
+    "serverdata.scope.settings": "die Servereinstellungen",
+    "serverdata.scope.events": "die Events und ihre Antworten",
+    "serverdata.scope.music": "die Musikwarteschlange",
+    "serverdata.scope.shows": "die hier zugestellten Serien-Erinnerungen",
+    "serverdata.scope.reminders": "die hier gesetzten Erinnerungen",
+    "serverdata.table.guild_settings": "Servereinstellungen",
+    "serverdata.table.events": "Events",
+    "serverdata.table.event_rsvps": "Event-Antworten",
+    "serverdata.table.voice_queue": "Titel in der Warteschlange",
+    "serverdata.table.show_subscriptions": "Serien-Abos",
+    "serverdata.table.scheduled_jobs": "geplante Aufgaben"
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",
@@ -272,6 +295,7 @@
     "List the events you answered.": "Zeigt die Events, auf die du geantwortet hast.",
     "Cancel one of your events.": "Sagt eines deiner Events ab.",
     "The event to cancel.": "Das Event, das abgesagt wird.",
-    "Get a copy of everything Aha stores about you.": "Gibt dir eine Kopie von allem, was Aha über dich speichert."
+    "Get a copy of everything Aha stores about you.": "Gibt dir eine Kopie von allem, was Aha über dich speichert.",
+    "Export or delete the data Aha stores for this server.": "Exportiert oder löscht die Daten, die Aha für diesen Server speichert."
   }
 }

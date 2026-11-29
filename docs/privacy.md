@@ -67,6 +67,14 @@ without doing so. The rules behind this are in [data-rules.md](data-rules.md).
   It deletes your pending reminders, the shows you follow and any other scheduled jobs, and removes your id from server
   settings you changed (the settings stay with the server). Log lines are not in the database; ask
   the operator about those.
+- **Server owners and administrators** can run `/serverdata export` to get a private JSON copy of
+  everything Aha stores for their server (user ids appear as stored; the text of members' reminders
+  is not included, because it is private to them), and `/serverdata delete` to delete it now instead
+  of waiting for the 30 days after the bot leaves. Deleting can cover everything or one feature
+  (settings, events, music, show reminders, reminders set in the server); it shows how many rows
+  each table would lose and asks for a confirmation button first. Only the server's owner or an
+  administrator may use it: Manage Server is not enough. It does not touch what people can do
+  with `/forgetme` and `/mydata` for themselves.
 - **Stop**: remove the bot from your server, or stop using its commands. Its server data is deleted
   after 30 days.
 - **Ask or complain**: open an issue at <https://github.com/aomarai/Aha/issues>, or contact the
