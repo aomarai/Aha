@@ -345,6 +345,39 @@ class EventStore:
             )
         return result.rsplit(" ", 1)[-1] == "1"
 
+    async def count_guild(self, guild_id: int) -> dict[str, int]:
+        """How many events and answers a guild has."""
+        async with self._db.acquire() as conn:
+            events = await conn.fetchval(
+                "SELECT count(*) FROM events WHERE guild_id = $1", guild_id
+            )
+            answers = await conn.fetchval(
+                "SELECT count(*) FROM event_rsvps r JOIN events e ON e.id = r.event_id "
+                "WHERE e.guild_id = $1",
+                guild_id,
+            )
+        return {"events": int(events), "event_rsvps": int(answers)}
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A guild's events and everyone's answers, for ``/serverdata export``."""
+        async with self._db.acquire() as conn:
+            events = await conn.fetch(
+                "SELECT id, guild_id, channel_id, host_id, title, description, starts_at, "
+                "lead_seconds, status, created_at FROM events WHERE guild_id = $1 "
+                "ORDER BY starts_at, id",
+                guild_id,
+            )
+            answers = await conn.fetch(
+                "SELECT r.event_id, e.guild_id, r.user_id, r.response, r.guests, r.note, "
+                "r.updated_at FROM event_rsvps r JOIN events e ON e.id = r.event_id "
+                "WHERE e.guild_id = $1 ORDER BY r.event_id, r.user_id",
+                guild_id,
+            )
+        return {
+            "events": [dict(row) for row in events],
+            "event_rsvps": [dict(row) for row in answers],
+        }
+
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
     EXPORTS = frozenset({"events", "event_rsvps"})
 

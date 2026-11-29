@@ -237,6 +237,24 @@ class ShowStore:
             )
         return result.rsplit(" ", 1)[-1] == "1"
 
+    async def count_guild(self, guild_id: int) -> int:
+        """How many subscriptions are delivered in a guild."""
+        async with self._db.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM show_subscriptions WHERE guild_id = $1", guild_id
+            )
+        return int(value)
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """The subscriptions delivered in a guild, for ``/serverdata export``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, guild_id, channel_id, user_id, show_id, show_name, lead_seconds, "
+                "created_at FROM show_subscriptions WHERE guild_id = $1 ORDER BY id",
+                guild_id,
+            )
+        return {"show_subscriptions": [dict(row) for row in rows]}
+
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
     EXPORTS = frozenset({"show_subscriptions"})
 

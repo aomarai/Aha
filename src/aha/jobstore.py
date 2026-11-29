@@ -191,6 +191,38 @@ class JobStore:
             )
         return int(result.rsplit(" ", 1)[-1])
 
+    async def count_guild(self, guild_id: int, kind: str | None = None) -> int:
+        """How many jobs belong to a guild (only those of ``kind`` when given)."""
+        async with self._db.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM scheduled_jobs WHERE guild_id = $1 "
+                "AND ($2::text IS NULL OR kind = $2)",
+                guild_id,
+                kind,
+            )
+        return int(value)
+
+    async def purge_guild_kind(self, guild_id: int, kind: str) -> int:
+        """Delete a guild's jobs of one ``kind`` (a feature's own, such as reminders)."""
+        async with self._db.acquire() as conn:
+            result: str = await conn.execute(
+                "DELETE FROM scheduled_jobs WHERE guild_id = $1 AND kind = $2", guild_id, kind
+            )
+        return int(result.rsplit(" ", 1)[-1])
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A guild's jobs, for ``/serverdata export``.
+
+        Without the payload: a reminder's text is private to the person who set it.
+        """
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, kind, run_at, user_id, guild_id FROM scheduled_jobs "
+                "WHERE guild_id = $1 ORDER BY run_at, id",
+                guild_id,
+            )
+        return {"scheduled_jobs": [dict(row) for row in rows]}
+
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
     EXPORTS = frozenset({"scheduled_jobs"})
 

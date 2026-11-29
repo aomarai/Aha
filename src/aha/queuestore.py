@@ -136,6 +136,24 @@ class QueueStore:
             )
         return int(result.rsplit(" ", 1)[-1])
 
+    async def count_guild(self, guild_id: int) -> int:
+        """How many tracks a guild has queued."""
+        async with self._db.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT count(*) FROM voice_queue WHERE guild_id = $1", guild_id
+            )
+        return int(value)
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A guild's queue, for ``/serverdata export``."""
+        async with self._db.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, guild_id, video_id, title, length_ms, requester_id, added_at "
+                "FROM voice_queue WHERE guild_id = $1 ORDER BY id",
+                guild_id,
+            )
+        return {"voice_queue": [dict(row) for row in rows]}
+
     #: Tables :meth:`export_user` covers (a test compares every store's list with the inventory).
     EXPORTS = frozenset({"voice_queue"})
 

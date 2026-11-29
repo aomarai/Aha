@@ -47,7 +47,7 @@ class Setup:
         self.limits = FakeLimits()
         self.export = Export({"t": [{"guild_id": 1}, {"guild_id": 2}, {}]})
         self.collected: list[tuple[Any, int]] = []
-        self.rendered: list[tuple[Export, int, Any, int]] = []
+        self.rendered: list[tuple[Export, dict[str, int], Any, int]] = []
         self.documents = [b'{"a": 1}']
         self.fail: Exception | None = None
         monkeypatch.setattr(mydata_module, "ExportStore", lambda db: self.limits)
@@ -60,8 +60,8 @@ class Setup:
                 raise self.fail
             return self.export
 
-        def render(export: Export, user_id: int, generated_at: Any, limit: int) -> list[bytes]:
-            self.rendered.append((export, user_id, generated_at, limit))
+        def render(export: Export, generated_at: Any, limit: int, **subject: int) -> list[bytes]:
+            self.rendered.append((export, subject, generated_at, limit))
             return self.documents
 
         monkeypatch.setattr(mydata_module, "collect", collect)
@@ -92,8 +92,8 @@ def test_the_export_is_sent_privately_as_a_json_file_with_a_summary(
     assert state.limits.claims == [(33, INTERVAL)]
     ((exporters, user_id),) = state.collected
     assert user_id == 33 and [e.db for e in exporters] == [db]
-    ((_, rendered_user, _, limit),) = state.rendered
-    assert (rendered_user, limit) == (33, DM_FILE_LIMIT)
+    ((_, rendered_subject, _, limit),) = state.rendered
+    assert (rendered_subject, limit) == ({"user_id": 33}, DM_FILE_LIMIT)
     ((_, kwargs),) = ctx.replies
     assert kwargs["ephemeral"] is True
     assert kwargs["embed"].description.startswith("Here is your data: 3 row(s) across 2 server(s).")

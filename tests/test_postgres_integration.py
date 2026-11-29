@@ -21,7 +21,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from aha import dbmigrate
+from aha import dbmigrate, guilddata
 from aha.dataexport import EXPORTERS, collect, render
 from aha.db import Database
 from aha.dbmigrate import (
@@ -34,9 +34,11 @@ from aha.dbmigrate import (
 )
 from aha.eventstore import EventLimitError, EventStore
 from aha.exportstore import ExportStore
+from aha.guilddata import GuildStores
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
 from aha.identify import IdentifyCoordinator
 from aha.jobstore import JobStore
+from aha.privacy import GUILD_TABLES
 from aha.queuestore import QueueFullError, QueueStore
 from aha.showstore import ShowLimitError, ShowStore
 from aha.summarize_store import UsageStore
@@ -1387,8 +1389,115 @@ async def test_mydata_exports_every_user_table_for_that_user_and_nobody_else(
     ]  # not the stranger's answer to the event they host
     assert len(export.tables["data_exports"]) == 1
     assert (export.rows, export.servers) == (8, 2)
-    (document,) = render(export, 7, datetime(2030, 1, 1, tzinfo=UTC), 10_000_000)
+    (document,) = render(export, datetime(2030, 1, 1, tzinfo=UTC), 10_000_000, user_id=7)
     parsed = json.loads(document)
     assert parsed["user_id"] == "7" and parsed["schema"] == 1
     assert set(parsed["tables"]["show_subscriptions"]) == {"none"}
     assert "not yours" not in document.decode() and "stranger" not in document.decode()
+
+
+async def _populate_guild(store: JobStore, settings_store: GuildSettingsStore, guild: int) -> None:
+    """One row of everything a guild can own, plus a user's reminder there."""
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    db = store._db
+    await settings_store.set_log_channel(guild, 5, by=7)
+    await store.enqueue("reminder", soon, user_id=7, guild_id=guild, payload={"text": "private"})
+    await ShowStore(db).add(
+        user_id=7,
+        guild_id=guild,
+        channel_id=3,
+        show_id=1,
+        show_name="Show",
+        lead_seconds=0,
+        locale="en-US",
+        run_at=soon,
+        payload={},
+        limit=5,
+    )
+    await QueueStore(db).add(
+        guild, video_id="dQw4w9WgXcQ", title="song", length_ms=1, requester_id=7, limit=5
+    )
+    events = EventStore(db)
+    event = await _event(events, guild_id=guild, host_id=7)
+    await events.set_rsvp(event, 8, "going", note="hi")
+
+
+def _guild_stores(store: JobStore, settings_store: GuildSettingsStore) -> GuildStores:
+    db = store._db
+    return GuildStores(
+        settings=settings_store,
+        shows=ShowStore(db),
+        queue=QueueStore(db),
+        events=EventStore(db),
+        jobs=store,
+    )
+
+
+async def _rows_for_guild(store: JobStore, guild: int) -> dict[str, int]:
+    """How many rows each guild table holds for ``guild``, straight from the database."""
+    async with store._db.acquire() as conn:
+        return {
+            table: int(
+                await conn.fetchval(f"SELECT count(*) FROM {table} WHERE guild_id = $1", guild)
+            )
+            for table in sorted(GUILD_TABLES)
+        }
+
+
+async def test_serverdata_counts_exports_and_deletes_only_the_chosen_guild_and_scope(
+    store: JobStore, settings_store: GuildSettingsStore
+) -> None:
+    await _populate_guild(store, settings_store, 1)
+    await _populate_guild(store, settings_store, 2)
+    stores = _guild_stores(store, settings_store)
+
+    counts = await guilddata.count(stores, 1, "all")
+
+    assert counts == {
+        "guild_settings": 1,
+        "events": 1,
+        "event_rsvps": 1,
+        "voice_queue": 1,
+        "show_subscriptions": 1,
+        "scheduled_jobs": 3,  # the reminder, the show's next episode and the event's next step
+    }
+    assert await guilddata.count(stores, 1, "reminders") == {"scheduled_jobs": 1}
+
+    exported = await guilddata.export(stores, 1)
+    assert set(exported.tables) == {
+        "guild_settings",
+        "events",
+        "event_rsvps",
+        "voice_queue",
+        "show_subscriptions",
+        "scheduled_jobs",
+    }
+    assert "private" not in json.dumps(exported.tables, default=str)  # no reminder text
+    assert [r["user_id"] for r in exported.tables["event_rsvps"]] == [8]
+    assert {r["guild_id"] for rows in exported.tables.values() for r in rows} == {1}
+
+    # one scope leaves everything else, and the other guild, alone
+    assert await guilddata.purge(stores, 1, "music") == 1
+    after_music = await _rows_for_guild(store, 1)
+    assert after_music["voice_queue"] == 0 and after_music["guild_settings"] == 1
+    assert await guilddata.purge(stores, 1, "reminders") == 1
+    assert (await _rows_for_guild(store, 1))["events"] == 1
+    assert (await _rows_for_guild(store, 2))["voice_queue"] == 1
+
+
+async def test_serverdata_all_leaves_no_row_of_any_guild_table_for_that_guild_only(
+    store: JobStore, settings_store: GuildSettingsStore
+) -> None:
+    await _populate_guild(store, settings_store, 1)
+    await _populate_guild(store, settings_store, 2)
+    stores = _guild_stores(store, settings_store)
+    before = await _rows_for_guild(store, 2)
+
+    await guilddata.purge(stores, 1, "all")
+    await guilddata.purge(stores, 1, "all")  # a retried job finds nothing and changes nothing
+
+    assert all(rows == 0 for rows in (await _rows_for_guild(store, 1)).values())
+    assert await _rows_for_guild(store, 2) == before
+    async with store._db.acquire() as conn:
+        orphans = await conn.fetchval("SELECT count(*) FROM event_rsvps")
+    assert orphans == 1  # only guild 2's answer is left: the cascade took guild 1's
