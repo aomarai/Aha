@@ -6,11 +6,14 @@ and [Developer Policy](https://support-dev.discord.com/hc/en-us/articles/8563934
 versions effective **2024-07-08**), and from privacy law where it applies (GDPR access and erasure).
 Tests enforce what a test can; the rest is on the author and the reviewer.
 
-> **Source status.** The quotes below were read from the copies of both documents that Discord keeps
-> in its public [`discord/discord-api-docs`](https://github.com/discord/discord-api-docs) history.
-> The live help-centre pages refuse automated readers (HTTP 403), so they could not be re-read
-> when this file was written. **Open item for a person with a browser:** read both pages, and if the
-> text or the effective date differs, update the table and the date above in the same PR.
+> **Source status.** The quotes below were checked on 2026-11-29 against the last copy of both
+> documents that Discord kept in its public
+> [`discord/discord-api-docs`](https://github.com/discord/discord-api-docs) repository (commit
+> `4487d29`, 2026-02-09, `docs/policies-and-agreements/`): **word for word the same** as the 2024-07-08
+> text quoted here, effective date July 8, 2024. Since February 2026 that repository only links to the
+> help-centre pages, which refuse automated readers (HTTP 403), so a change published after that date
+> could not be read. **Open item for a person with a browser:** read both pages once, and if the text
+> or the effective date differs, update the table and the date above in the same PR.
 
 ## The rules
 

@@ -42,10 +42,12 @@ Write down the time you became aware of it first. Everything below is dated from
    and backup that the person could read as exposed. Once #226 is done, the encryption keys held
    by the owner (see [postgres.md](postgres.md)) are what must be rotated instead, and backups
    made under a leaked key count as exposed.
-5. **Stop the bleeding if you cannot yet tell what happened:** first **disable auto-sync** for the
-   `aha` application in Argo CD (it has `selfHeal` on and would restore the pod within minutes),
-   then scale the StatefulSet to zero (`kubectl scale statefulset/aha --replicas=0 -n aha`). A bot
-   that is off exposes nothing new.
+5. **Stop the bleeding if you cannot yet tell what happened.** Rotating the token (step 1) already
+   makes the old bot session useless. To keep the bot off as well, set `replicas: 0` in
+   `apps/aha/statefulset.yaml` in the homelab repository and merge it; Argo CD applies it within
+   minutes. `kubectl scale` or disabling auto-sync on the `aha` application **does not hold**: both
+   `aha` and its parent `root` application have `selfHeal` on, so the change is reverted within
+   minutes. A bot that is off exposes nothing new.
 6. **Preserve evidence:** do not delete logs, pods or volumes yet. Save `kubectl logs` for the
    window, and a copy of the relevant Argo CD and Git history.
 
@@ -117,8 +119,8 @@ If something is not yet known, say that and send the rest; add it later.
 
 - Restore from a backup that predates the incident if data was altered or deleted
   ([postgres.md](postgres.md)); then re-apply what was legitimately written since.
-- Bring the bot back up with the rotated secrets: re-enable auto-sync for the `aha` application in
-  Argo CD (or `kubectl scale statefulset/aha --replicas=1 -n aha`), and check `/readyz`.
+- Bring the bot back up with the rotated secrets: set `replicas: 1` again in
+  `apps/aha/statefulset.yaml` and merge, then check `/readyz`.
 - If Discord reset the token, check the application page for other changes (redirects, teams).
 
 ## 6. Learn
@@ -156,4 +158,4 @@ command, link and secret location is real. Record the date and what was fixed he
 
 | Date | Scenario | Who | Fixed |
 |------|----------|-----|-------|
-| _not yet done_ | A bot token posted in a public gist | | |
+| 2026-11-29 | A bot token posted in a public gist (read-only check of the live cluster, not a timed drill) | Claude, for the owner | Every object the runbook names exists (StatefulSet `aha`, SealedSecrets `aha-postgres`, `aha-discord`, `aha-db`, the three secret keys, the three database roles). Found and fixed: `kubectl scale` and disabling auto-sync do not hold because both `aha` and `root` self-heal, so stopping the bot means a `replicas: 0` change in git. Still to do: a timed walk-through by the owner (rotate the token on staging) |

@@ -43,6 +43,22 @@ Every table in the database must declare how to delete a user's or a server's ro
 and how long its rows are kept (`src/aha/datainventory.py`); a test fails if a migration adds a table
 without doing so. The rules behind this are in [data-rules.md](data-rules.md).
 
+## How the data is protected
+
+- **Encrypted at rest.** The database volumes and the backups sit on encrypted storage (LUKS volumes,
+  and Longhorn backups of them stay encrypted), and each nightly dump is additionally encrypted with
+  a public key whose private half is held by the operator outside the server. The status of each
+  environment and the key custody are in
+  [runbooks/postgres.md](runbooks/postgres.md). If you run your own copy, encryption at rest is your
+  responsibility; that page says how.
+- **Least privilege.** The bot connects as a role that can change data but not the schema; the database
+  is reachable only from the bot, its migration job and its backup job (a network policy).
+- **No secrets in logs.** The bot token is masked in every log line, and logs hold ids and option names,
+  never the text of commands.
+- **If something goes wrong.** An incident is handled by the
+  [runbook](runbooks/security-incident.md): contain it, find what was exposed, and tell Discord and the
+  people affected as the law and Discord's terms require.
+
 ## Who else sees data
 
 - **Discord** processes everything you do in Discord, under its own policy.
