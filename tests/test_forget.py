@@ -31,6 +31,7 @@ class FakeCases:
         self.count = count
         self.users: list[int] = []
         self.bans: list[tuple[int, datetime]] = []
+        self.dbs: list[Any] = []
         self.asked: list[int] = []
 
     async def purge_user(self, user_id: int) -> int:
@@ -48,7 +49,12 @@ class FakeCases:
 @pytest.fixture(autouse=True)
 def cases(monkeypatch: pytest.MonkeyPatch) -> FakeCases:
     store = FakeCases()
-    monkeypatch.setattr(forget_module, "ModCaseStore", lambda db: store)
+
+    def make(db: Any) -> FakeCases:
+        store.dbs.append(db)
+        return store
+
+    monkeypatch.setattr(forget_module, "ModCaseStore", make)
     return store
 
 
@@ -358,6 +364,7 @@ def test_a_confirmed_click_deletes_the_invokers_data(
     )
     assert exports.users == [33]
     assert cases.users == [33]
+    assert cases.dbs == [database]  # the case store sits on the bot's own database too
     (edited,) = interaction.edited
     assert edited["view"] is None  # the button is gone, so it cannot be pressed twice
     assert edited["embed"].description == (

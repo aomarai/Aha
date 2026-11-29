@@ -289,6 +289,10 @@ async def _read_limited(response: aiohttp.ClientResponse, limit: int) -> bytes:
     return b"".join(chunks)[:limit]
 
 
+#: Encoding this rejects every name that is not a text encoding (see :func:`_charset`).
+_PROBE = ""
+
+
 def _charset(response: aiohttp.ClientResponse) -> str:
     """Return the page's declared charset if it is a real text encoding, else UTF-8.
 
@@ -299,7 +303,7 @@ def _charset(response: aiohttp.ClientResponse) -> str:
     declared = response.charset
     if declared:
         with contextlib.suppress(LookupError):
-            "".encode(declared)
+            _PROBE.encode(declared)
             return declared
     return _FALLBACK_CHARSET
 
