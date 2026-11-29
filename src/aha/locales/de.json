@@ -222,7 +222,8 @@
     "events.cancel_denied": "Nur der Gastgeber oder jemand mit „Events verwalten“ kann dieses Event absagen.",
     "events.cancelled": "**{title}** wurde abgesagt.",
     "events.reminder": "**{title}** beginnt {when}.{card}",
-    "events.when_gap": "Diese Uhrzeit gibt es in dieser Zeitzone nicht (die Uhr springt darüber). Wähle eine andere Zeit."
+    "events.when_gap": "Diese Uhrzeit gibt es in dieser Zeitzone nicht (die Uhr springt darüber). Wähle eine andere Zeit.",
+    "about.report": "Problem melden: <{url}>"
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

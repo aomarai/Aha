@@ -11,6 +11,9 @@ for how a release is cut.
   their retention, in bounded batches, and counts them in `aha_retention_deleted_total{table}`.
 - `docs/data-rules.md`: the data rules every change follows (Discord's Developer Terms and Policy).
   The data inventory now records each table's purpose and a retention policy, and tests enforce them.
+- `/about` links to the issue chooser ("Report a problem"), which gains an abuse report template.
+  New runbook `docs/runbooks/security-incident.md` (detection, containment, scoping, notifying
+  Discord, users and authorities, post-mortem).
 
 ### Fixed
 - `/summarize` usage counters are now deleted after 7 days even for people who never use it again

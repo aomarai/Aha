@@ -12,11 +12,14 @@ from aha.commands import hybrid_command
 from aha.i18n import locale_of, t
 from aha.replies import reply
 
-__all__ = ["PRIVACY_URL", "TERMS_URL", "Meta", "setup"]
+__all__ = ["PRIVACY_URL", "REPORT_URL", "TERMS_URL", "Meta", "setup"]
 
 #: Where the policy and terms live until they are published somewhere more formal.
 PRIVACY_URL = "https://github.com/aomarai/Aha/blob/main/docs/privacy.md"
 TERMS_URL = "https://github.com/aomarai/Aha/blob/main/docs/terms.md"
+
+#: Where anyone can report a bug, misuse of the bot, or a security problem (the issue chooser).
+REPORT_URL = "https://github.com/aomarai/Aha/issues/new/choose"
 
 
 class Meta(commands.Cog):
@@ -66,7 +69,7 @@ class Meta(commands.Cog):
             await reply(
                 ctx,
                 embed=embeds.info(
-                    t("about.source", locale),
+                    f"{t('about.source', locale)}\n{t('about.report', locale, url=REPORT_URL)}",
                     title=t("about.title", locale),
                     fields=[(name, value, True) for name, value in fields],
                 ),
