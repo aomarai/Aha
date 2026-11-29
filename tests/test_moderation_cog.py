@@ -203,7 +203,7 @@ def test_unban_takes_a_numeric_id_and_lifts_the_ban(world: Any) -> None:
     assert text(ctx) == "Case #1: Unbanned <@50>."
     ((name, (user,), kwargs),) = world.guild.calls
     assert (name, user.id, kwargs) == ("unban", 50, {"reason": "Mod (60): appealed"})
-    assert world.cases.revoked == [(11, 50)]
+    assert world.cases.opened[0]["close_bans"] is True
 
 
 @pytest.mark.parametrize("bad", ["", "abc", "-5", "50 60", "\u0665\u0660", "9" * 21, "0"])
@@ -493,6 +493,14 @@ def button_for(**kwargs: Any) -> ConfirmButton:
     return ConfirmButton(**values)
 
 
+def refused_quietly(click: Click) -> str:
+    """A press that found nothing to confirm answers on its own, leaving the message alone."""
+    assert click.original == []  # the earlier press's answer is not overwritten
+    ((kind, _, kwargs),) = click.sent
+    assert kind == "followup" and kwargs["ephemeral"] is True
+    return cast("str", kwargs["embed"].description)
+
+
 def said(click: Click) -> str:
     ((kwargs),) = click.original
     assert kwargs["view"] is None  # the button goes, so it cannot be pressed twice
@@ -590,7 +598,10 @@ def test_a_press_after_the_expiry_does_nothing(world: Any) -> None:
 
     press(button_for(expires=int(NOW) - 1), click)
 
-    assert said(click) == "This confirmation expired or was already used. Run the command again."
+    assert (
+        refused_quietly(click)
+        == "This confirmation expired or was already used. Run the command again."
+    )
     assert world.cases.pending_taken == [] and world.guild.calls == []
 
 
@@ -618,7 +629,7 @@ def test_a_confirmation_that_is_gone_or_does_not_match_is_refused(
 
     press(button_for(), click)
 
-    assert said(click).startswith("This confirmation expired or was already used")
+    assert refused_quietly(click).startswith("This confirmation expired or was already used")
     assert world.guild.calls == []
 
 
@@ -799,3 +810,109 @@ def test_the_commands_are_hidden_from_members_and_guild_only() -> None:
         assert command.extras["category"] == "Admin"
         assert command.app_command.guild_only is True
         assert command.app_command.default_permissions == discord.Permissions(**{permission: True})
+
+
+# ------------------------------------------------------------ review fixes (#232)
+
+
+def test_a_prefix_ban_of_a_member_still_meets_the_hierarchy_rules(world: Any) -> None:
+    """A prefix command resolves a User even for a member; roles are fetched before the check."""
+    boss = FakeMember(50, position=9, log=world.log)  # above the moderator (5)
+    world.guild.known[50] = boss
+    ctx = ctx_for(world)
+
+    run(world, ctx, "ban", FakeUser(50), "raid", None, 0)
+
+    assert text(ctx).startswith("You can't do that to someone whose highest role")
+    assert world.cases.pending_created == []
+
+
+def test_a_member_fetched_for_a_ban_is_the_target_that_is_confirmed(world: Any) -> None:
+    world.guild.known[50] = FakeMember(50, position=1, log=world.log)
+    ctx = ctx_for(world)
+
+    run(world, ctx, "ban", FakeUser(50), "raid", None, 0)
+
+    assert text(ctx).startswith("Ban <@50>?")
+
+
+def test_a_double_click_does_not_overwrite_the_first_answer(world: Any) -> None:
+    world.guild.known[50] = FakeMember(50, log=world.log)
+    world.cases.pending = pending()
+    first = Click(world)
+    press(button_for(), first)
+    assert said(first).startswith("Case #1")
+    world.cases.pending = None  # the row is gone: the second press finds nothing
+    second = Click(world)
+
+    press(button_for(), second)
+
+    assert second.original == []  # nothing edited, so the first answer stays on the message
+    assert second.sent[0][0] == "followup"
+
+
+def test_a_refused_action_still_tells_the_moderator_the_person_was_messaged() -> None:
+    sent = summary(Outcome(None, "delivered", error="mod.error.forbidden"), "ban", 50, "en-US")
+    silent = summary(Outcome(None, "off", error="mod.error.forbidden"), "ban", 50, "en-US")
+
+    assert sent.description is not None and sent.description.endswith(
+        " They had already been messaged."
+    )
+    assert silent.description is not None
+    assert "messaged" not in silent.description
+
+
+def test_the_ban_list_is_read_once_for_a_burst_of_keystrokes(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticks = iter([100.0, 100.0, 101.0, 101.0])
+    monkeypatch.setattr(cog_module, "monotonic", lambda: next(ticks))
+    reads: list[int] = []
+    original = world.guild.bans
+
+    def counting(**kwargs: Any) -> Any:
+        reads.append(1)
+        return original(**kwargs)
+
+    world.guild.bans = counting
+    world.guild.ban_entries = [entry(5001, "Alice")]
+    cog = Moderation(cast("Any", world.bot))
+    interaction: Any = StubInteraction()
+    interaction.guild = world.guild
+    interaction.permissions = discord.Permissions(ban_members=True)
+
+    for typed in ("a", "al"):
+        asyncio.run(cast("Any", cog).unban_autocomplete(interaction, typed))
+
+    assert reads == [1]
+
+
+def test_the_ban_list_is_read_again_after_it_goes_stale(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticks = iter([100.0, 200.0, 200.0])  # store, then a stale check, then store again
+    monkeypatch.setattr(cog_module, "monotonic", lambda: next(ticks))
+    world.guild.ban_entries = [entry(5001, "Alice")]
+    cog = Moderation(cast("Any", world.bot))
+    interaction: Any = StubInteraction()
+    interaction.guild = world.guild
+    interaction.permissions = discord.Permissions(ban_members=True)
+    asyncio.run(cast("Any", cog).unban_autocomplete(interaction, "a"))
+    world.guild.ban_entries = [entry(5001, "Alice"), entry(5002, "Alan")]
+
+    names = asyncio.run(cast("Any", cog).unban_autocomplete(interaction, "a"))
+
+    assert [choice.value for choice in names] == ["5001", "5002"]
+
+
+def test_the_ban_cache_forgets_its_oldest_server_when_full(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cog_module, "BAN_CACHE_GUILDS", 2)
+    cog = Moderation(cast("Any", world.bot))
+    for guild_id in (1, 2, 3):
+        guild = FakeGuild(guild_id)
+        guild.ban_entries = [entry(5001, "Alice")]
+        asyncio.run(cog._banned(guild))
+
+    assert list(cog._ban_cache) == [2, 3]

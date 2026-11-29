@@ -11,10 +11,12 @@ may have changed in the meantime. :class:`aha.moderation.Sanctions` does the wor
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 import discord
@@ -52,6 +54,10 @@ audit = logging.getLogger("aha.audit")
 #: Discord shows at most this many autocomplete choices.
 MAX_CHOICES = 25
 
+#: How long a server's ban list is reused for autocomplete, and for how many servers.
+BAN_CACHE_SECONDS = 15.0
+BAN_CACHE_GUILDS = 50
+
 
 def now() -> float:
     """Unix time in seconds (a seam for tests)."""
@@ -75,7 +81,10 @@ def parse_length(text: str, low: timedelta, high: timedelta) -> timedelta | None
 def summary(outcome: Outcome, action: str, target: int, locale: str) -> discord.Embed:
     """The moderator's answer: the case and what the person was told, or why nothing happened."""
     if outcome.error is not None:
-        return embeds.error(t(outcome.error, locale))
+        message = t(outcome.error, locale)
+        if outcome.dm == "delivered":  # the message went out before Discord refused
+            message += " " + t("mod.dm_sent_anyway", locale)
+        return embeds.error(message)
     text = t(f"mod.done.{action}", locale, target=f"<@{target}>")
     if outcome.case is not None:
         text = t("mod.done.case", locale, number=outcome.case.case_no, what=text)
@@ -158,7 +167,10 @@ class ConfirmButton(
         if now() <= self.expires:
             pending = await cases.take_pending(self.nonce, guild.id, self.actor_id, utcnow())
         if pending is None or pending.target_id != self.target_id or pending.action != self.action:
-            await say(embeds.error(t("mod.expired", locale)))
+            # Edit nothing: a double click's second press must not overwrite the first one's answer.
+            await interaction.followup.send(
+                embed=embeds.error(t("mod.expired", locale)), ephemeral=True
+            )
             return
         target = await fetch_target(bot, guild, pending.target_id)
         if target is None:
@@ -239,6 +251,7 @@ class Moderation(commands.Cog):
 
     def __init__(self, bot: AhaBot) -> None:
         self.bot = bot
+        self._ban_cache: dict[int, tuple[float, list[tuple[int, str]]]] = {}
 
     # -- shared flow --------------------------------------------------------------------------
 
@@ -248,8 +261,12 @@ class Moderation(commands.Cog):
         action: str,
         target: discord.abc.Snowflake,
         reason: str,
-    ) -> GuildSettings | None:
-        """Defer, then refuse (privately) what may not happen; the settings when it may."""
+    ) -> tuple[GuildSettings, discord.abc.Snowflake] | None:
+        """Defer, then refuse (privately) what may not happen; the settings and target if it may.
+
+        A prefix command resolves a ``User`` even for a member, so a member is fetched here (the
+        slash command already delivers one) and the role rules see the real roles.
+        """
         locale = locale_of(ctx)
         await ctx.defer(ephemeral=True)
         guild = ctx.guild
@@ -260,12 +277,15 @@ class Moderation(commands.Cog):
         if action in DESTRUCTIVE and settings.mod_require_reason and not reason:
             await reply(ctx, embed=embeds.error(t("mod.reason_required", locale)), ephemeral=True)
             return None
+        if isinstance(target, discord.User):
+            with contextlib.suppress(discord.NotFound):
+                target = await guild.fetch_member(target.id)
         refused = check(guild, ctx.author, ctx.permissions, action, target)
         if refused is not None:
             message = t(refused.key, locale, permission=refused.detail)
             await reply(ctx, embed=embeds.error(message), ephemeral=True)
             return None
-        return settings
+        return settings, target
 
     async def _run(
         self,
@@ -279,10 +299,11 @@ class Moderation(commands.Cog):
     ) -> None:
         """Check, then either ask for confirmation or act at once."""
         reason = clip_reason(reason)
-        settings = await self._begin(ctx, action, target, reason)
+        begun = await self._begin(ctx, action, target, reason)
         guild = ctx.guild
-        if settings is None or guild is None or self.bot.db is None:
+        if begun is None or guild is None or self.bot.db is None:
             return
+        settings, target = begun
         locale = locale_of(ctx)
         cases = ModCaseStore(self.bot.db)
         if action in DESTRUCTIVE:
@@ -491,21 +512,36 @@ class Moderation(commands.Cog):
         if guild is None or not interaction.permissions.ban_members:
             return []
         typed = current.strip().lower()
+        bans = await self._banned(guild)
         choices: list[app_commands.Choice[str]] = []
+        for user_id, name in bans:
+            if typed and not (name.lower().startswith(typed) or str(user_id).startswith(typed)):
+                continue
+            choices.append(
+                app_commands.Choice(name=f"{name} ({user_id})"[:100], value=str(user_id))
+            )
+            if len(choices) == MAX_CHOICES:
+                break
+        return choices
+
+    async def _banned(self, guild: discord.Guild) -> list[tuple[int, str]]:
+        """``(id, name)`` of the server's bans, cached for a few seconds on this pod.
+
+        Autocomplete asks on every keystroke and Discord allows three seconds, so one REST read
+        serves a burst of keystrokes. It is only a speed-up: a stale list costs a missing or extra
+        suggestion, never a wrong action (``/unban`` re-reads Discord).
+        """
+        cached = self._ban_cache.get(guild.id)
+        if cached is not None and monotonic() - cached[0] < BAN_CACHE_SECONDS:
+            return cached[1]
         try:
-            async for entry in guild.bans(limit=1000):
-                name = entry.user.name
-                if typed and not (
-                    name.lower().startswith(typed) or str(entry.user.id).startswith(typed)
-                ):
-                    continue
-                label = f"{name} ({entry.user.id})"
-                choices.append(app_commands.Choice(name=label[:100], value=str(entry.user.id)))
-                if len(choices) == MAX_CHOICES:
-                    break
+            found = [(entry.user.id, entry.user.name) async for entry in guild.bans(limit=1000)]
         except discord.HTTPException:
             return []
-        return choices
+        if len(self._ban_cache) >= BAN_CACHE_GUILDS:
+            self._ban_cache.pop(next(iter(self._ban_cache)))
+        self._ban_cache[guild.id] = (monotonic(), found)
+        return found
 
     # -- temporary bans -----------------------------------------------------------------------
 

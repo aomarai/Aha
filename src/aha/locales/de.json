@@ -323,7 +323,8 @@
     "mod.error.not_found": "Discord kennt die Person nicht, oder sie ist nicht gebannt oder nicht mehr auf dem Server.",
     "mod.error.failed": "Discord konnte das gerade nicht tun. Es wurde nichts aufgezeichnet; versuche es erneut.",
     "mod.warning.unrecorded": "Die Aktion wurde ausgeführt, aber der Fall konnte nicht gespeichert werden. In Discord gilt sie trotzdem.",
-    "mod.warning.softban_stuck": "Der Bann ging durch, das Entbannen schlug fehl, die Person bleibt also gebannt. Heb ihn mit `/unban` auf."
+    "mod.warning.softban_stuck": "Der Bann ging durch, das Entbannen schlug fehl, die Person bleibt also gebannt. Heb ihn mit `/unban` auf.",
+    "mod.dm_sent_anyway": "Die Person war schon benachrichtigt worden."
   },
   "commands": {
     "Check the bot's WebSocket latency.": "Prüft die WebSocket-Latenz des Bots.",

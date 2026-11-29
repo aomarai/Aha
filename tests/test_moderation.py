@@ -97,6 +97,7 @@ def test_a_warning_tells_the_person_then_records_the_case() -> None:
             "job_kind": None,
             "job_run_at": None,
             "job_user_id": None,
+            "close_bans": False,
         }
     ]
 
@@ -219,18 +220,40 @@ def test_an_unban_lifts_the_ban_and_closes_the_persons_ban_cases() -> None:
 
     outcome = perform(sanctions, guild, moderator, target, "unban")
 
-    assert log == ["unban", "case", "revoke"]
+    assert log == ["unban", "case"]
     assert guild.calls == [("unban", (target,), {"reason": AUDIT})]
-    assert cases.revoked == [(11, 50)]
+    assert cases.opened[0]["close_bans"] is True  # in the same transaction as the case
     assert outcome.dm == "none" and outcome.case is not None
 
 
-def test_only_an_unban_closes_ban_cases() -> None:
+@pytest.mark.parametrize(
+    ("action", "closes"),
+    [
+        ("ban", True),
+        ("unban", True),
+        ("kick", False),
+        ("warn", False),
+        ("timeout", False),
+        ("untimeout", False),
+        ("softban", False),
+    ],
+)
+def test_only_a_ban_or_an_unban_supersedes_earlier_ban_cases(action: str, closes: bool) -> None:
     sanctions, cases, guild, moderator, log = build()
+    target = FakeMember(50, log=log)
 
-    perform(sanctions, guild, moderator, FakeUser(50, log=log), "ban")
+    perform(sanctions, guild, moderator, target, action, duration=timedelta(hours=1))
 
-    assert cases.revoked == []
+    assert cases.opened[0]["close_bans"] is closes
+
+
+def test_a_softban_that_could_not_be_undone_supersedes_earlier_bans_as_the_ban_it_is() -> None:
+    sanctions, cases, guild, moderator, log = build()
+    guild.unban_error = discord.HTTPException(cast("Any", Named(status=500, reason="x")), "boom")
+
+    perform(sanctions, guild, moderator, FakeMember(50, log=log), "softban")
+
+    assert cases.opened[0]["close_bans"] is True
 
 
 # ------------------------------------------------------------------------------------- DMs

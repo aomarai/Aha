@@ -129,6 +129,7 @@ class ModCaseStore:
         job_kind: str | None = None,
         job_run_at: datetime | None = None,
         job_user_id: int | None = None,
+        close_bans: bool = False,
     ) -> Case | None:
         """Record a case and return it, or ``None`` when ``audit_entry_id`` was already recorded.
 
@@ -151,6 +152,7 @@ class ModCaseStore:
                 job_kind,
                 job_run_at,
                 job_user_id,
+                close_bans,
             )
         except _DuplicateError:
             return None
@@ -170,6 +172,7 @@ class ModCaseStore:
         job_kind: str | None,
         job_run_at: datetime | None,
         job_user_id: int | None,
+        close_bans: bool,
     ) -> Case | None:
         async with self._db.acquire() as conn, conn.transaction():
             if audit_entry_id is not None:
@@ -180,6 +183,10 @@ class ModCaseStore:
                 )
                 if seen:
                     return None
+            if close_bans and target_id is not None:
+                # Same transaction as the insert: a new ban or an unban supersedes the earlier
+                # ban cases, so a stale temporary-ban job can never lift what came after it.
+                await _revoke_bans(conn, guild_id, target_id)
             number = int(
                 await conn.fetchval(
                     "INSERT INTO mod_case_counters (guild_id, last_case) VALUES ($1, 1) "
@@ -328,21 +335,7 @@ class ModCaseStore:
     async def revoke_bans(self, guild_id: int, user_id: int) -> int:
         """Close every active ban case of a member after an unban, and drop their end jobs."""
         async with self._db.acquire() as conn, conn.transaction():
-            # RETURNING would give the *new* job_id (NULL), so read the jobs under a lock first.
-            rows = await conn.fetch(
-                "SELECT case_no, job_id FROM mod_cases WHERE guild_id = $1 AND target_id = $2 "
-                "AND action = 'ban' AND status = 'active' FOR UPDATE",
-                guild_id,
-                user_id,
-            )
-            await conn.execute(
-                "UPDATE mod_cases SET status = 'revoked', job_id = NULL "
-                "WHERE guild_id = $1 AND case_no = ANY($2::integer[])",
-                guild_id,
-                [row["case_no"] for row in rows],
-            )
-            await _delete_jobs(conn, [row["job_id"] for row in rows])
-        return len(rows)
+            return await _revoke_bans(conn, guild_id, user_id)
 
     async def active_temporary_bans(
         self, user_id: int, now: datetime
@@ -548,6 +541,25 @@ class ModCaseStore:
 
 class _DuplicateError(Exception):
     """A concurrent insert recorded the same audit entry first (rolls the transaction back)."""
+
+
+async def _revoke_bans(conn: Any, guild_id: int, user_id: int) -> int:
+    """Revoke a member's active ban cases and delete their end jobs; return how many."""
+    # RETURNING would give the *new* job_id (NULL), so read the jobs under a lock first.
+    rows = await conn.fetch(
+        "SELECT case_no, job_id FROM mod_cases WHERE guild_id = $1 AND target_id = $2 "
+        "AND action = 'ban' AND status = 'active' FOR UPDATE",
+        guild_id,
+        user_id,
+    )
+    await conn.execute(
+        "UPDATE mod_cases SET status = 'revoked', job_id = NULL "
+        "WHERE guild_id = $1 AND case_no = ANY($2::integer[])",
+        guild_id,
+        [row["case_no"] for row in rows],
+    )
+    await _delete_jobs(conn, [row["job_id"] for row in rows])
+    return len(rows)
 
 
 async def _delete_jobs(conn: Any, job_ids: list[int | None]) -> None:

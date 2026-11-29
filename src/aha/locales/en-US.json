@@ -323,7 +323,8 @@
     "mod.error.not_found": "Discord does not know that person, or they are not banned or not in the server any more.",
     "mod.error.failed": "Discord could not do that right now. Nothing was recorded; try again.",
     "mod.warning.unrecorded": "The action went through, but the case could not be recorded. It is still in effect in Discord.",
-    "mod.warning.softban_stuck": "The ban went through but the unban failed, so they stay banned. Use `/unban` to lift it."
+    "mod.warning.softban_stuck": "The ban went through but the unban failed, so they stay banned. Use `/unban` to lift it.",
+    "mod.dm_sent_anyway": "They had already been messaged."
   },
   "commands": {}
 }

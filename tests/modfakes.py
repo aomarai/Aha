@@ -291,5 +291,6 @@ async def _open_case_signature(
     job_kind: str | None = None,
     job_run_at: datetime | None = None,
     job_user_id: int | None = None,
+    close_bans: bool = False,
 ) -> None:
     """Mirrors ``ModCaseStore.open_case`` (a test keeps the two equal)."""

@@ -2010,3 +2010,46 @@ async def _status(cases: ModCaseStore, guild: int, number: int) -> str:
     got = await cases.get(guild, number)
     assert got is not None
     return got.status
+
+
+async def test_a_new_ban_supersedes_the_earlier_ones_and_their_end_jobs_atomically(
+    store: JobStore, cases: ModCaseStore
+) -> None:
+    first = await _case(
+        cases,
+        action="ban",
+        expires_at=_later(3600),
+        job_kind="mod_unban",
+        job_run_at=_later(3600),
+        job_user_id=50,
+    )
+    assert first.job_id is not None
+
+    second = await _case(cases, action="ban", close_bans=True)  # permanent, a week later
+
+    assert await _status(cases, 1, first.case_no) == "revoked"
+    assert await _job(store, first.job_id) is None  # the stale job can no longer lift it
+    assert second.status == "active"
+    other = await _case(cases, action="ban", target_id=51, close_bans=True)
+    assert await _status(cases, 1, second.case_no) == "active"  # other people are untouched
+    assert other.case_no == 3
+
+
+async def test_an_unban_case_closes_the_ban_cases_in_its_own_transaction(
+    cases: ModCaseStore,
+) -> None:
+    ban = await _case(cases, action="ban")
+
+    unban = await _case(cases, action="unban", close_bans=True)
+
+    assert await _status(cases, 1, ban.case_no) == "revoked"
+    assert await _status(cases, 1, unban.case_no) == "active"
+
+
+async def test_without_close_bans_earlier_bans_are_left_alone(cases: ModCaseStore) -> None:
+    ban = await _case(cases, action="ban")
+
+    await _case(cases, action="warn")
+    await _case(cases, action="kick")
+
+    assert await _status(cases, 1, ban.case_no) == "active"

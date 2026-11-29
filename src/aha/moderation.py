@@ -151,9 +151,8 @@ class Sanctions:
                 job_kind=UNBAN_KIND if temporary_ban else None,
                 job_run_at=ends if temporary_ban else None,
                 job_user_id=target.id if temporary_ban else None,
+                close_bans=recorded in ("ban", "unban"),
             )
-            if action == "unban":
-                await self._cases.revoke_bans(guild.id, target.id)
         except Exception:
             # The sanction stands (Discord holds it); never undo it because the note failed.
             log.exception(
