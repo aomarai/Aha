@@ -2053,3 +2053,84 @@ async def test_without_close_bans_earlier_bans_are_left_alone(cases: ModCaseStor
     await _case(cases, action="kick")
 
     assert await _status(cases, 1, ban.case_no) == "active"
+
+
+# ------------------------------------------------------------------- the mod log (#234)
+
+
+async def _log_jobs(store: JobStore, guild: int) -> list[Any]:
+    async with store._db.acquire() as conn:
+        return list(
+            await conn.fetch(
+                "SELECT id, user_id, payload, run_at <= now() AS due FROM scheduled_jobs "
+                "WHERE kind = 'mod_log_post' AND guild_id = $1 ORDER BY id",
+                guild,
+            )
+        )
+
+
+async def test_a_case_creates_its_log_post_job_in_the_same_transaction_only_with_a_mod_log(
+    store: JobStore, cases: ModCaseStore, settings_store: GuildSettingsStore
+) -> None:
+    await _case(cases, 1)  # no mod log configured yet
+    assert await _log_jobs(store, 1) == []
+
+    await settings_store.set_mod_log_channel(1, 555, by=7)
+    second = await _case(cases, 1)
+    third = await _case(
+        cases,
+        1,
+        action="ban",
+        expires_at=_later(60),
+        job_kind="mod_unban",
+        job_run_at=_later(60),
+        job_user_id=50,
+    )
+
+    jobs = await _log_jobs(store, 1)
+    assert [json.loads(job["payload"])["case_no"] for job in jobs] == [
+        second.case_no,
+        third.case_no,
+    ]
+    assert all(job["user_id"] is None and job["due"] for job in jobs)
+    assert await _log_jobs(store, 2) == []  # another server is untouched
+
+
+async def test_a_rolled_back_case_leaves_no_log_job(
+    store: JobStore, cases: ModCaseStore, settings_store: GuildSettingsStore
+) -> None:
+    await settings_store.set_mod_log_channel(1, 555, by=7)
+    await _case(cases, 1, source="native", audit_entry_id=77)
+
+    assert await _case(cases, 1, source="native", audit_entry_id=77) is None  # replayed
+
+    assert len(await _log_jobs(store, 1)) == 1
+
+
+async def test_the_mod_log_settings_round_trip(settings_store: GuildSettingsStore) -> None:
+    await settings_store.set_mod_log_channel(5, 555, by=7)
+    row = await settings_store.get(5)
+    assert row is not None and (row.mod_log_channel_id, row.mod_capture) == (555, True)
+
+    await settings_store.set_mod_flag(5, "mod_capture", False, by=7)
+    await settings_store.set_mod_log_channel(5, None, by=8)
+
+    row = await settings_store.get(5)
+    assert row is not None and (row.mod_log_channel_id, row.mod_capture) == (None, False)
+    exported = (await settings_store.export_guild(5))["guild_settings"][0]
+    assert (exported["mod_log_channel_id"], exported["mod_capture"]) == (None, False)
+
+
+async def test_a_case_can_be_recorded_from_a_native_entry_and_its_post_marked_done(
+    cases: ModCaseStore,
+) -> None:
+    opened = await _case(cases, source="native", audit_entry_id=1234, action="kick")
+    await cases.set_log_message(1, opened.case_no, 4242)
+
+    got = await cases.get(1, opened.case_no)
+
+    assert got is not None and (got.source, got.audit_entry_id, got.log_message_id) == (
+        "native",
+        1234,
+        4242,
+    )

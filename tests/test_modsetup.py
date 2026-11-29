@@ -14,6 +14,7 @@ from aha import modperms
 from aha.cogs import modsetup
 from aha.cogs.modsetup import MAX_ROLES, ModSetup, roles_above
 from aha.cogs.modsetup import setup as modsetup_setup
+from aha.guildsettings_store import GuildSettings
 from tests.helpers import Named, StubContext, as_context, http_error
 
 
@@ -31,6 +32,7 @@ class Role:
 class FakeBot:
     def __init__(self, counts: Any = None, application_id: int | None = 555) -> None:
         self.application_id = application_id
+        self.guild_settings: Any = None
         self.cogs: list[Any] = []
         self.requests: list[Any] = []
         self.counts = counts
@@ -339,3 +341,120 @@ def test_setup_keeps_the_bot_in_the_cog() -> None:
     asyncio.run(modsetup_setup(cast("Any", bot)))
 
     assert bot.cogs[0].bot is bot
+
+
+# ----------------------------------------------------------------- the mod-log field (#234)
+
+
+class Everyone:
+    def __init__(self, can_view: bool) -> None:
+        self.view = can_view
+
+
+class LogChannel:
+    def __init__(self, *, post: bool = True, public: bool = False) -> None:
+        self.mention = "<#55>"
+        self._post = post
+        self._public = public
+
+    def permissions_for(self, who: Any) -> discord.Permissions:
+        if isinstance(who, Everyone):
+            return discord.Permissions(view_channel=who.view)
+        return discord.Permissions(
+            view_channel=self._post, send_messages=self._post, embed_links=self._post
+        )
+
+
+def modlog_report(
+    settings: GuildSettings,
+    channel: Any,
+    *,
+    audit: bool = True,
+    public: bool = False,
+    german: bool = False,
+) -> str:
+    permissions = modperms.invite_permissions()
+    permissions.update(view_audit_log=audit)
+    guild = _guild(permissions, [])
+    guild.get_channel = lambda channel_id: channel if channel_id == 55 else None
+    guild.default_role = Everyone(public)
+    bot = FakeBot(counts={})
+    bot.guild_settings = Named(get=_settings_of(settings))
+    channel_perms = channel
+    if channel is not None and public:
+        channel._public = True
+    ctx = _ctx(guild)
+    if german:
+        ctx.interaction = Named(locale=discord.Locale.german, guild_locale=None)
+    run(ModSetup(cast("Any", bot)), ctx)
+    name = "Mod-Log" if german else "Mod log"
+    value = {f.name: f.value for f in _embed(ctx).fields}[name]
+    assert value is not None and channel_perms is channel
+    return value
+
+
+def _settings_of(settings: GuildSettings) -> Any:
+    async def get(guild_id: int) -> GuildSettings:
+        return settings
+
+    return get
+
+
+def test_with_no_mod_log_the_report_says_how_to_set_one() -> None:
+    assert modlog_report(GuildSettings(11), None) == (
+        "No mod log is set. Pick a staff-only channel with `/configure mod-log`."
+    )
+
+
+def test_a_deleted_mod_log_channel_is_reported() -> None:
+    assert modlog_report(GuildSettings(11, mod_log_channel_id=77), None) == (
+        "The mod log channel was deleted. Pick another with `/configure mod-log`."
+    )
+
+
+def test_a_healthy_mod_log_lists_the_channel_and_that_capture_is_on() -> None:
+    value = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel())
+
+    assert value == (
+        "Cases are posted to <#55>.\n✅ Bans, kicks and timeouts made in Discord are recorded too "
+        "(from the moment Aha could view the audit log; Discord keeps no earlier entries for it)."
+    )
+
+
+def test_a_channel_aha_cannot_post_in_is_flagged() -> None:
+    value = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel(post=False))
+
+    assert (
+        "❌ Aha cannot post there: it needs View Channel, Send Messages and Embed Links." in value
+    )
+
+
+def test_a_channel_everyone_can_read_is_warned_about() -> None:
+    value = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel(), public=True)
+
+    assert "⚠️ Everyone can read that channel." in value
+    healthy = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel())
+    assert "Everyone" not in healthy
+
+
+def test_capture_is_explained_when_it_is_off_or_cannot_work() -> None:
+    off = modlog_report(GuildSettings(11, mod_log_channel_id=55, mod_capture=False), LogChannel())
+    assert off.endswith(
+        "Moderation done in Discord itself is not recorded "
+        "(`/configure mod-capture on` to record it)."
+    )
+    blind = modlog_report(GuildSettings(11, mod_log_channel_id=55), LogChannel(), audit=False)
+    assert blind.endswith(
+        "❌ Aha cannot see the audit log, so moderation done in Discord is not recorded. "
+        "Grant View Audit Log."
+    )
+
+
+def test_the_mod_log_report_speaks_german() -> None:
+    value = modlog_report(
+        GuildSettings(11, mod_log_channel_id=55), LogChannel(post=False), public=True, german=True
+    )
+
+    assert value.splitlines()[0] == "Fälle werden in <#55> gepostet."
+    assert "❌ Aha kann dort nicht posten" in value and "⚠️ Alle können diesen Kanal lesen." in value
+    assert value.splitlines()[-1].startswith("✅ Banns, Kicks und Stummschaltungen")

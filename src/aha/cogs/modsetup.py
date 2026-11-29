@@ -19,6 +19,7 @@ from discord.ext import commands
 
 from aha import embeds, modperms
 from aha.bot import AhaBot
+from aha.cogs.moderation import settings_of
 from aha.commands import hybrid_command
 from aha.i18n import locale_of, t
 from aha.replies import reply
@@ -108,6 +109,7 @@ class ModSetup(commands.Cog):
                 lines.append(f"{'✅' if ok else '❌'} {modperms.permission_label(name)}")
             fields.append((t(f"mod.feature.{feature}", locale), "\n".join(lines), True))
         fields.append(await self._hierarchy(guild, me, locale))
+        fields.append(await self._modlog(guild, me, locale))
         description = t("mod.setup.intro", locale)
         application_id = self.bot.application_id
         if missing and application_id is not None:
@@ -125,6 +127,29 @@ class ModSetup(commands.Cog):
             embed=embeds.status(description, title=t("mod.setup.title", locale), fields=fields),
             ephemeral=True,
         )
+
+    async def _modlog(self, guild: discord.Guild, me: discord.Member, locale: str) -> embeds.Field:
+        """The mod-log field: is a channel set, can Aha post there, who else can read it."""
+        name = t("mod.setup.modlog", locale)
+        settings = await settings_of(self.bot, guild.id)
+        if settings.mod_log_channel_id is None:
+            return (name, t("mod.setup.modlog_none", locale), False)
+        channel = guild.get_channel(settings.mod_log_channel_id)
+        if channel is None:
+            return (name, t("mod.setup.modlog_gone", locale), False)
+        lines = [t("mod.setup.modlog_set", locale, channel=channel.mention)]
+        held = channel.permissions_for(me)
+        if not (held.view_channel and held.send_messages and held.embed_links):
+            lines.append(t("mod.setup.modlog_cannot_post", locale))
+        if channel.permissions_for(guild.default_role).view_channel:
+            lines.append(t("mod.setup.modlog_public", locale))
+        if not settings.mod_capture:
+            lines.append(t("mod.setup.capture_off", locale))
+        elif not me.guild_permissions.view_audit_log:
+            lines.append(t("mod.setup.capture_needs_audit", locale))
+        else:
+            lines.append(t("mod.setup.capture_on", locale))
+        return (name, "\n".join(lines), False)
 
     async def _hierarchy(
         self, guild: discord.Guild, me: discord.Member, locale: str

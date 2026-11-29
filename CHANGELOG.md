@@ -7,6 +7,11 @@ for how a release is cut.
 ## [Unreleased]
 
 ### Added
+- A mod log (#234): `/configure mod-log <channel>` posts every moderation case as an embed to a staff
+  channel (a job, so an action never waits for it, and nothing in it pings), and, once a mod log is set,
+  bans, unbans, kicks and timeouts done in Discord's own interface become cases too (`GUILD_MODERATION`
+  intent, not privileged; `/configure mod-capture off` opts out). `/modsetup` reports whether Aha can
+  post there, whether everyone can read the channel, and whether it can see the audit log. Migration 0012.
 - `/warn`, `/timeout`, `/untimeout`, `/kick`, `/ban` (permanent or for a length, with message
   deletion), `/softban` and `/unban` (with a search over the server's bans) (#232). Aha checks the
   invoker's role against the target's on every use and again when the confirm button of a kick, ban

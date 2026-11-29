@@ -54,9 +54,10 @@ def test_bot_requests_no_privileged_intents_and_has_no_default_help() -> None:
 def test_only_the_intents_the_bot_uses_are_requested() -> None:
     intents = gateway_intents()
 
-    assert intents.value == discord.Intents(guilds=True, voice_states=True).value
+    assert intents.value == discord.Intents(guilds=True, voice_states=True, moderation=True).value
     enabled = {name for name, on in intents if on}
-    assert enabled == {"guilds", "voice_states"}  # voice_states: needed to join voice (ADR 0002)
+    assert enabled == {"guilds", "voice_states", "moderation"}
+    # voice_states: needed to join voice (ADR 0002); moderation: audit-log entries (#234)
 
 
 def test_the_noisy_default_intents_are_not_requested() -> None:
@@ -74,8 +75,6 @@ def test_the_noisy_default_intents_are_not_requested() -> None:
         "integrations",
         "webhooks",
         "polls",
-        "bans",
-        "moderation",
         "expressions",
     ):
         assert getattr(intents, name) is False, name

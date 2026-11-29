@@ -23,6 +23,7 @@ from aha.db import Database
 __all__ = [
     "ACTIONS",
     "DEFAULT_RETENTION_DAYS",
+    "LOG_KIND",
     "PENDING_WINDOW",
     "REASON_LIMIT",
     "SOURCES",
@@ -57,6 +58,9 @@ REASON_LIMIT = 512
 
 #: How long a server keeps cases unless it chose otherwise (``guild_settings.mod_retention_days``).
 DEFAULT_RETENTION_DAYS = 365
+
+#: ``scheduled_jobs.kind`` of the post of a case to the mod log.
+LOG_KIND = "mod_log_post"
 
 #: How long a confirmation waits for its button.
 PENDING_WINDOW = timedelta(minutes=2)
@@ -231,6 +235,17 @@ class ModCaseStore:
                     number,
                     job_id,
                 )
+            # The mod-log post is a job created in the same transaction, so a recorded case is
+            # never missing from the log, and only when the server has a mod-log channel.
+            await conn.execute(
+                "INSERT INTO scheduled_jobs (kind, run_at, guild_id, payload) "
+                "SELECT $3, now(), $1, $2::jsonb WHERE EXISTS ("
+                "SELECT 1 FROM guild_settings "
+                "WHERE guild_id = $1 AND mod_log_channel_id IS NOT NULL)",
+                guild_id,
+                json.dumps({"case_no": number}),
+                LOG_KIND,
+            )
         return _case(row)
 
     async def get(self, guild_id: int, case_no: int) -> Case | None:

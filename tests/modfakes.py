@@ -204,6 +204,8 @@ class FakeCases:
         self.log = log if log is not None else []
         self.opened: list[dict[str, Any]] = []
         self.fail_open: BaseException | None = None
+        self.audit_seen: set[int] = set()
+        self.logged: list[tuple[int, int, int]] = []
         self.revoked: list[tuple[int, int]] = []
         self.cases: dict[tuple[int, int], Case] = {}
         self.advanced: list[tuple[Any, ...]] = []
@@ -218,10 +220,18 @@ class FakeCases:
         self.log.append("case")
         if self.fail_open is not None:
             raise self.fail_open
+        audit_id = kwargs.get("audit_entry_id")
+        if audit_id is not None:
+            if audit_id in self.audit_seen:
+                return None  # a replayed audit entry opens nothing
+            self.audit_seen.add(audit_id)
         self.opened.append({"guild_id": guild_id, "action": action, **kwargs})
         return make_case(
             guild_id, len(self.opened), action=action, target_id=kwargs.get("target_id")
         )
+
+    async def set_log_message(self, guild_id: int, case_no: int, message_id: int) -> None:
+        self.logged.append((guild_id, case_no, message_id))
 
     async def revoke_bans(self, guild_id: int, user_id: int) -> int:
         self.log.append("revoke")

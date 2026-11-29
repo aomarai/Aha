@@ -48,6 +48,9 @@ class SettingsBackend(Protocol):
     async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
         """Set how long moderation cases are kept."""
 
+    async def set_mod_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
+        """Set or clear the mod-log channel."""
+
     async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
         """Set a yes/no moderation setting."""
 
@@ -95,6 +98,10 @@ class GuildSettingsCache:
 
     async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
         await self._store.set_mod_retention(guild_id, days, by)
+        self._entries.pop(guild_id, None)
+
+    async def set_mod_log_channel(self, guild_id: int, channel_id: int | None, by: int) -> None:
+        await self._store.set_mod_log_channel(guild_id, channel_id, by)
         self._entries.pop(guild_id, None)
 
     async def set_mod_flag(self, guild_id: int, column: str, value: bool, by: int) -> None:
