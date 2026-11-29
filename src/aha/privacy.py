@@ -23,12 +23,21 @@ USER_TABLES = frozenset(
         "events",
         "event_rsvps",
         "data_exports",
+        "mod_cases",
     }
 )
 
 #: Tables the departed-guild purge clears (those with a guild column in the data inventory).
 GUILD_TABLES = frozenset(
-    {"scheduled_jobs", "guild_settings", "show_subscriptions", "voice_queue", "events"}
+    {
+        "scheduled_jobs",
+        "guild_settings",
+        "show_subscriptions",
+        "voice_queue",
+        "events",
+        "mod_cases",
+        "mod_case_counters",
+    }
 )
 
 
@@ -67,6 +76,11 @@ class _Exports(Protocol):
         """Delete a user's ``/mydata`` rate-limit row."""
 
 
+class _Cases(Protocol):
+    async def purge_user(self, user_id: int) -> int:
+        """Delete the cases about a user and remove their id from the cases they handled."""
+
+
 @dataclass(frozen=True, slots=True)
 class UserPurge:
     """What a deletion removed."""
@@ -85,6 +99,8 @@ class UserPurge:
     events: int
     #: The ``/mydata`` rate-limit record (0 or 1).
     exports: int = 0
+    #: Moderation cases about you deleted, and cases you handled that lost your id.
+    cases: int = 0
 
 
 async def purge_user(
@@ -95,6 +111,7 @@ async def purge_user(
     queue: _Queue,
     events: _Events,
     exports: _Exports,
+    cases: _Cases,
     user_id: int,
 ) -> UserPurge:
     """Delete everything stored about ``user_id`` and report how much there was.
@@ -110,4 +127,5 @@ async def purge_user(
         tracks=await queue.purge_user(user_id),
         events=await events.purge_user(user_id),
         exports=await exports.purge_user(user_id),
+        cases=await cases.purge_user(user_id),
     )

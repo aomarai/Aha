@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import discord
@@ -24,11 +25,13 @@ from aha.exportstore import ExportStore
 from aha.guildsettings_store import GuildSettingsStore
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import JobStore
+from aha.modcasestore import ModCaseStore
 from aha.privacy import purge_user
 from aha.queuestore import QueueStore
 from aha.replies import edit_message, reply
 from aha.showstore import ShowStore
 from aha.summarize_store import UsageStore
+from aha.textutil import plain
 
 __all__ = ["CONFIRM_WINDOW", "Forget", "ForgetButton", "setup"]
 
@@ -96,6 +99,7 @@ class ForgetButton(
             QueueStore(bot.db),
             EventStore(bot.db),
             ExportStore(bot.db),
+            ModCaseStore(bot.db),
             self.owner_id,
         )
         text = t(
@@ -106,6 +110,7 @@ class ForgetButton(
             tracks=result.tracks,
             events=result.events,
             settings=result.settings,
+            cases=result.cases,
         )
         await edit_message(interaction, embed=embeds.success(text), view=None)
 
@@ -115,6 +120,12 @@ class Forget(commands.Cog):
 
     def __init__(self, bot: AhaBot) -> None:
         self.bot = bot
+
+    def _ban_line(self, guild_id: int, ends: datetime, locale: str) -> str:
+        """``- Server: would have ended <t:...:R>`` for one active temporary ban."""
+        guild = self.bot.get_guild(guild_id)
+        name = plain(guild.name) if guild is not None else t("forget.bans_unknown", locale)
+        return t("forget.ban_line", locale, server=name, when=f"<t:{int(ends.timestamp())}:R>")
 
     @hybrid_command(
         name="forgetme",
@@ -129,11 +140,18 @@ class Forget(commands.Cog):
             message = t("forget.unavailable", locale)
             await reply(ctx, embed=embeds.info(message), ephemeral=True)
             return
+        text = t("forget.confirm", locale)
+        bans = await ModCaseStore(self.bot.db).active_temporary_bans(
+            ctx.author.id, datetime.now(UTC)
+        )
+        if bans:
+            lines = "\n".join(self._ban_line(guild_id, ends, locale) for guild_id, ends in bans)
+            text += "\n\n" + t("forget.bans", locale, count=len(bans), bans=lines)
         view = discord.ui.View(timeout=None)
         view.add_item(ForgetButton(ctx.author.id, int(now()) + CONFIRM_WINDOW, locale))
         await reply(
             ctx,
-            embed=embeds.error(t("forget.confirm", locale), title=t("forget.title", locale)),
+            embed=embeds.error(text, title=t("forget.title", locale)),
             view=view,
             ephemeral=True,
         )

@@ -28,6 +28,9 @@ class FakeBackend:
     async def set_summaries(self, guild_id: int, enabled: bool, by: int) -> None:
         self.calls.append(("summaries", guild_id, enabled, by))
 
+    async def set_mod_retention(self, guild_id: int, days: int, by: int) -> None:
+        self.calls.append(("retention", guild_id, days, by))
+
     async def disable(self, guild_id: int, command: str, by: int) -> None:
         self.calls.append(("disable", guild_id, command, by))
 
@@ -107,6 +110,7 @@ def test_every_write_reaches_the_store_and_drops_the_cached_entry() -> None:
     writes = [
         (cache.set_log_channel(5, 9, 7), ("log", 5, 9, 7)),
         (cache.set_summaries(5, True, 7), ("summaries", 5, True, 7)),
+        (cache.set_mod_retention(5, 90, 7), ("retention", 5, 90, 7)),
         (cache.disable(5, "roll", 7), ("disable", 5, "roll", 7)),
         (cache.enable(5, "roll", 7), ("enable", 5, "roll", 7)),
     ]

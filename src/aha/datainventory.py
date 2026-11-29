@@ -140,6 +140,28 @@ INVENTORY: dict[str, TableData] = {
         purpose="to deliver your reminder later",
         policy="until-run",
     ),
+    "mod_cases": TableData(
+        user_column="target_id",
+        guild_column="guild_id",
+        retention=(
+            "each server chooses 30 to 730 days (365 unless it chose otherwise) and a case older "
+            "than that is deleted by the daily clean-up; a sanction that is still running is kept "
+            "until it ends plus that period; /forgetme deletes every case about you at once and "
+            "removes your id from cases you handled (they stay for the server); a server's cases "
+            "are deleted when the bot has been out of it for 30 days; deleting a case never lifts "
+            "a ban or timeout, which Discord keeps"
+        ),
+        purpose="to give a server's moderators a consistent record of what was done",
+        policy="rolling:365d",
+        swept_by="retention_sweep",
+    ),
+    "mod_case_counters": TableData(
+        user_column=None,
+        guild_column="guild_id",
+        retention="the last case number of a server, deleted with the server's data",
+        purpose="to give a server's moderation cases consecutive numbers",
+        policy="until-guild-departure+30d",
+    ),
     "data_exports": TableData(
         user_column="user_id",
         guild_column=None,

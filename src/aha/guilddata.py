@@ -31,7 +31,7 @@ __all__ = [
 REMINDER_KIND = "reminder"
 
 #: What an admin can name, ``all`` first.
-SCOPES = ("all", "settings", "events", "music", "shows", "reminders")
+SCOPES = ("all", "settings", "events", "music", "shows", "reminders", "moderation")
 
 #: The tables (as they are called in counts and exports) each scope covers.
 SCOPE_TABLES: dict[str, tuple[str, ...]] = {
@@ -40,6 +40,7 @@ SCOPE_TABLES: dict[str, tuple[str, ...]] = {
     "music": ("voice_queue",),
     "shows": ("show_subscriptions",),
     "reminders": ("scheduled_jobs",),
+    "moderation": ("mod_cases", "mod_case_counters"),
     "all": (
         "guild_settings",
         "events",
@@ -47,6 +48,8 @@ SCOPE_TABLES: dict[str, tuple[str, ...]] = {
         "voice_queue",
         "show_subscriptions",
         "scheduled_jobs",
+        "mod_cases",
+        "mod_case_counters",
     ),
 }
 
@@ -84,6 +87,17 @@ class _Events(Protocol):
         """Delete a guild's events."""
 
 
+class _Cases(Protocol):
+    async def count_guild(self, guild_id: int) -> dict[str, int]:
+        """Cases and counters of a guild."""
+
+    async def export_guild(self, guild_id: int) -> dict[str, list[dict[str, Any]]]:
+        """A guild's cases and counter."""
+
+    async def purge_guild(self, guild_id: int) -> int:
+        """Delete a guild's cases and counter."""
+
+
 class _Jobs(Protocol):
     async def count_guild(self, guild_id: int, kind: str | None = None) -> int:
         """Jobs of a guild."""
@@ -107,6 +121,7 @@ class GuildStores:
     queue: _Counted
     events: _Events
     jobs: _Jobs
+    cases: _Cases
 
 
 async def count(stores: GuildStores, guild_id: int, scope: str) -> dict[str, int]:
@@ -120,6 +135,8 @@ async def count(stores: GuildStores, guild_id: int, scope: str) -> dict[str, int
         found["voice_queue"] = await stores.queue.count_guild(guild_id)
     if scope in ("all", "shows"):
         found["show_subscriptions"] = await stores.shows.count_guild(guild_id)
+    if scope in ("all", "moderation"):
+        found.update(await stores.cases.count_guild(guild_id))
     if scope == "reminders":
         found["scheduled_jobs"] = await stores.jobs.count_guild(guild_id, REMINDER_KIND)
     elif scope == "all":
@@ -140,6 +157,8 @@ async def purge(stores: GuildStores, guild_id: int, scope: str) -> int:
         deleted += await stores.queue.purge_guild(guild_id)
     if scope in ("all", "events"):
         deleted += await stores.events.purge_guild(guild_id)
+    if scope in ("all", "moderation"):
+        deleted += await stores.cases.purge_guild(guild_id)
     if scope in ("all", "settings"):
         deleted += int(await stores.settings.delete(guild_id))
     if scope == "reminders":
@@ -158,6 +177,7 @@ async def export(stores: GuildStores, guild_id: int) -> Export:
         await stores.queue.export_guild(guild_id),
         await stores.shows.export_guild(guild_id),
         await stores.jobs.export_guild(guild_id),
+        await stores.cases.export_guild(guild_id),
     ):
         tables.update(part)
     return Export(tables)

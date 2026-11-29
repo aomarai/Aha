@@ -25,18 +25,23 @@ from aha.eventstore import EventStore
 from aha.guildsettings import PROTECTED_COMMANDS, GuildSettingsCache
 from aha.i18n import locale_of, t
 from aha.jobstore import Job, JobStore
+from aha.modcasestore import ModCaseStore
 from aha.queuestore import QueueStore
 from aha.replies import reply
 from aha.showstore import ShowStore
 from aha.textutil import code
 
-__all__ = ["PURGE_DELAY", "PURGE_KIND", "Config", "setup"]
+__all__ = ["MOD_RETENTION_MAX", "MOD_RETENTION_MIN", "PURGE_DELAY", "PURGE_KIND", "Config", "setup"]
 
 log = logging.getLogger(__name__)
 audit = logging.getLogger("aha.audit")
 
 #: ``scheduled_jobs.kind`` of the delayed deletion of a departed guild's data.
 PURGE_KIND = "guild_purge"
+
+#: The range of days a server may keep moderation cases (``guild_settings`` enforces it too).
+MOD_RETENTION_MIN = 30
+MOD_RETENTION_MAX = 730
 
 #: How long after the bot leaves a guild its data is deleted (kept so a re-invite restores it).
 PURGE_DELAY = timedelta(days=30)
@@ -64,12 +69,14 @@ class Config(commands.Cog):
         shows: ShowStore | None = None,
         queue: QueueStore | None = None,
         events: EventStore | None = None,
+        cases: ModCaseStore | None = None,
     ) -> None:
         self.bot = bot
         self._jobs = store if store is not None else (JobStore(bot.db) if bot.db else None)
         self._shows = shows if shows is not None else (ShowStore(bot.db) if bot.db else None)
         self._queue = queue if queue is not None else (QueueStore(bot.db) if bot.db else None)
         self._events = events if events is not None else (EventStore(bot.db) if bot.db else None)
+        self._cases = cases if cases is not None else (ModCaseStore(bot.db) if bot.db else None)
 
     def _settings(self) -> GuildSettingsCache | None:
         return self.bot.guild_settings
@@ -99,7 +106,14 @@ class Config(commands.Cog):
             "config.none", locale
         )
         summaries = t("config.on" if current.summaries_enabled else "config.off", locale)
-        text = t("config.view", locale, channel=channel, disabled=disabled, summaries=summaries)
+        text = t(
+            "config.view",
+            locale,
+            channel=channel,
+            disabled=disabled,
+            summaries=summaries,
+            days=current.mod_retention_days,
+        )
         await reply(ctx, embed=embeds.info(text), ephemeral=True)
 
     @hybrid_command(
@@ -109,7 +123,10 @@ class Config(commands.Cog):
     )
     @app_commands.describe(
         setting="What to change.",
-        value="A channel (or off), a command for disable/enable, or on/off for summaries.",
+        value=(
+            "A channel (or off), a command for disable/enable, on/off for summaries, "
+            "or 30 to 730 days for mod-retention."
+        ),
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
@@ -119,7 +136,7 @@ class Config(commands.Cog):
     async def configure(
         self,
         ctx: commands.Context[commands.Bot],
-        setting: Literal["log-channel", "disable", "enable", "summaries"],
+        setting: Literal["log-channel", "disable", "enable", "summaries", "mod-retention"],
         value: str,
     ) -> None:
         """Change one setting. Only members with Manage Server get this far."""
@@ -144,6 +161,16 @@ class Config(commands.Cog):
                 return
             await settings.set_summaries(guild.id, answer == "on", by)
             done = t("config.summaries_on" if answer == "on" else "config.summaries_off", locale)
+        elif setting == "mod-retention":
+            days = int(text) if text.isascii() and text.isdecimal() and len(text) <= 4 else 0
+            if not MOD_RETENTION_MIN <= days <= MOD_RETENTION_MAX:
+                message = t(
+                    "config.bad_retention", locale, low=MOD_RETENTION_MIN, high=MOD_RETENTION_MAX
+                )
+                await reply(ctx, embed=embeds.error(message), ephemeral=True)
+                return
+            await settings.set_mod_retention(guild.id, days, by)
+            done = t("config.retention_set", locale, days=days)
         else:
             name = text.lstrip("/").lower()
             if name in PROTECTED_COMMANDS:
@@ -198,6 +225,8 @@ class Config(commands.Cog):
             await self._queue.purge_guild(guild_id)
         if self._events is not None:
             await self._events.purge_guild(guild_id)
+        if self._cases is not None:
+            await self._cases.purge_guild(guild_id)
         await self._jobs.purge_guild(guild_id)
         log.info("Deleted the data of departed guild %s", guild_id)
 

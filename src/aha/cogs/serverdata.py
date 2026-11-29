@@ -32,6 +32,7 @@ from aha.guilddata import SCOPES, GuildStores
 from aha.guildsettings_store import GuildSettingsStore
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import Job, JobStore
+from aha.modcasestore import ModCaseStore
 from aha.queuestore import QueueStore
 from aha.replies import edit_message, reply
 from aha.showstore import ShowStore
@@ -78,6 +79,7 @@ def stores_for(bot: AhaBot) -> GuildStores | None:
         queue=QueueStore(bot.db),
         events=EventStore(bot.db),
         jobs=JobStore(bot.db),
+        cases=ModCaseStore(bot.db),
     )
 
 
@@ -191,7 +193,9 @@ class ServerData(commands.Cog):
         self,
         ctx: commands.Context[commands.Bot],
         action: Literal["export", "delete"],
-        scope: Literal["all", "settings", "events", "music", "shows", "reminders"] = "all",
+        scope: Literal[
+            "all", "settings", "events", "music", "shows", "reminders", "moderation"
+        ] = "all",
     ) -> None:
         """Owner or Administrator only; both actions are private to the invoker."""
         locale = locale_of(ctx)

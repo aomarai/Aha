@@ -53,6 +53,7 @@ def stores(calls: Calls, *, events: dict[str, int] | None = None) -> GuildStores
         queue=FakeStore(calls, "voice_queue", 0),
         events=cast("Any", FakeStore(calls, "events", events or {"events": 2, "event_rsvps": 9})),
         jobs=FakeStore(calls, "scheduled_jobs", 7),
+        cases=cast("Any", FakeStore(calls, "mod_cases", {"mod_cases": 4, "mod_case_counters": 1})),
     )
 
 
@@ -80,6 +81,7 @@ def test_the_reminder_kind_is_the_one_the_remind_cog_uses() -> None:
         ("music", {}),  # nothing queued: nothing to list
         ("shows", {"show_subscriptions": 5}),
         ("reminders", {"scheduled_jobs": 7}),
+        ("moderation", {"mod_cases": 4, "mod_case_counters": 1}),
         (
             "all",
             {
@@ -88,6 +90,8 @@ def test_the_reminder_kind_is_the_one_the_remind_cog_uses() -> None:
                 "event_rsvps": 9,
                 "show_subscriptions": 5,
                 "scheduled_jobs": 7,
+                "mod_cases": 4,
+                "mod_case_counters": 1,
             },
         ),
     ],
@@ -119,12 +123,14 @@ def test_reminders_count_only_reminder_jobs_and_all_counts_every_job() -> None:
         ("music", [("voice_queue", "purge", "9")]),
         ("shows", [("show_subscriptions", "purge", "9")]),
         ("reminders", [("scheduled_jobs", "purge_kind", "9", "reminder")]),
+        ("moderation", [("mod_cases", "purge", "9")]),
         (
             "all",
             [
                 ("show_subscriptions", "purge", "9"),
                 ("voice_queue", "purge", "9"),
                 ("events", "purge", "9"),
+                ("mod_cases", "purge", "9"),
                 ("guild_settings", "delete", "9"),
                 ("scheduled_jobs", "purge", "9"),  # the jobs go last
             ],
@@ -142,7 +148,7 @@ def test_a_scope_deletes_exactly_its_stores_in_order(
 
 
 def test_the_deleted_total_adds_every_store_and_counts_a_settings_row_as_one() -> None:
-    assert asyncio.run(purge(stores(Calls()), 9, "all")) == 3 + 3 + 3 + 1 + 3
+    assert asyncio.run(purge(stores(Calls()), 9, "all")) == 3 + 3 + 3 + 3 + 1 + 3
     assert asyncio.run(purge(stores(Calls()), 9, "reminders")) == 4
     assert asyncio.run(purge(stores(Calls()), 9, "settings")) == 1
 
@@ -159,6 +165,7 @@ def test_a_missing_settings_row_counts_as_nothing_deleted() -> None:
         queue=tuple_.queue,
         events=tuple_.events,
         jobs=tuple_.jobs,
+        cases=tuple_.cases,
     )
 
     assert asyncio.run(purge(tuple_, 9, "settings")) == 0
@@ -172,6 +179,7 @@ def test_the_export_merges_every_stores_tables() -> None:
     assert sorted(result.tables) == [
         "events",
         "guild_settings",
+        "mod_cases",
         "scheduled_jobs",
         "show_subscriptions",
         "voice_queue",

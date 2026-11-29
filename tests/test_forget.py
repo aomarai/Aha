@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import discord
@@ -23,11 +24,43 @@ def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(forget_module, "now", lambda: NOW)
 
 
+class FakeCases:
+    """The moderation case store: how many rows a purge touches and which bans are running."""
+
+    def __init__(self, count: int = 0) -> None:
+        self.count = count
+        self.users: list[int] = []
+        self.bans: list[tuple[int, datetime]] = []
+        self.asked: list[int] = []
+
+    async def purge_user(self, user_id: int) -> int:
+        self.users.append(user_id)
+        return self.count
+
+    async def active_temporary_bans(
+        self, user_id: int, now: datetime
+    ) -> list[tuple[int, datetime]]:
+        self.asked.append(user_id)
+        assert now.tzinfo is UTC
+        return self.bans
+
+
+@pytest.fixture(autouse=True)
+def cases(monkeypatch: pytest.MonkeyPatch) -> FakeCases:
+    store = FakeCases()
+    monkeypatch.setattr(forget_module, "ModCaseStore", lambda db: store)
+    return store
+
+
 class FakeBot:
     def __init__(self, db: Any = None) -> None:
         self.db = db
         self.cogs: list[Any] = []
         self.items: list[Any] = []
+        self.guilds: dict[int, Any] = {}
+
+    def get_guild(self, guild_id: int) -> Any:
+        return self.guilds.get(guild_id)
 
     async def add_cog(self, cog: Any) -> None:
         self.cogs.append(cog)
@@ -109,12 +142,17 @@ class FakeSettings:
 def test_purge_user_clears_every_store_and_reports_the_counts() -> None:
     jobs, settings, usage, shows = FakeJobs(3), FakeSettings(2), FakeUsage(5), FakeShows(4)
     queue, events, exports = FakeQueue(7), FakeEvents(6), FakeExports(1)
+    moderation = FakeCases(8)
 
-    result = asyncio.run(purge_user(jobs, settings, usage, shows, queue, events, exports, 33))
+    result = asyncio.run(
+        purge_user(jobs, settings, usage, shows, queue, events, exports, moderation, 33)
+    )
 
-    assert result == UserPurge(jobs=3, settings=2, usage=5, shows=4, tracks=7, events=6, exports=1)
-    stores = (jobs, settings, usage, shows, queue, events, exports)
-    assert [store.users for store in stores] == [[33]] * 7
+    assert result == UserPurge(
+        jobs=3, settings=2, usage=5, shows=4, tracks=7, events=6, exports=1, cases=8
+    )
+    stores = (jobs, settings, usage, shows, queue, events, exports, moderation)
+    assert [store.users for store in stores] == [[33]] * 8
 
 
 def test_subscriptions_are_purged_last_so_a_racing_watch_is_still_removed() -> None:
@@ -141,6 +179,7 @@ def test_subscriptions_are_purged_last_so_a_racing_watch_is_still_removed() -> N
             Ordered("queue"),
             Ordered("events"),
             Ordered("exports"),
+            Ordered("cases"),
             1,
         )
     )
@@ -158,6 +197,7 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "events",
         "event_rsvps",
         "data_exports",
+        "mod_cases",
     } == USER_TABLES
     assert {
         "scheduled_jobs",
@@ -165,6 +205,8 @@ def test_the_purge_covers_the_tables_the_inventory_declares() -> None:
         "show_subscriptions",
         "voice_queue",
         "events",
+        "mod_cases",
+        "mod_case_counters",
     } == GUILD_TABLES
 
 
@@ -251,7 +293,10 @@ def test_a_button_is_rebuilt_from_its_custom_id_alone() -> None:
     assert (button.owner_id, button.expires) == (33, 1_900_000_100)
 
 
-def test_a_confirmed_click_deletes_the_invokers_data(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_confirmed_click_deletes_the_invokers_data(
+    monkeypatch: pytest.MonkeyPatch, cases: FakeCases
+) -> None:
+    cases.count = 3
     jobs, settings, shows = FakeJobs(4), FakeSettings(1), FakeShows(6)
     queue, events = FakeQueue(2), FakeEvents(5)
     database = Named()
@@ -309,12 +354,14 @@ def test_a_confirmed_click_deletes_the_invokers_data(monkeypatch: pytest.MonkeyP
         [33],
     )
     assert exports.users == [33]
+    assert cases.users == [33]
     (edited,) = interaction.edited
     assert edited["view"] is None  # the button is gone, so it cannot be pressed twice
     assert edited["embed"].description == (
         "Done. Deleted 4 reminder(s) and scheduled job(s), stopped 6 show subscription(s), "
-        "removed 2 queued track(s), removed 5 event answer(s) and event(s) you host, and "
-        "removed your id from 1 server setting(s)."
+        "removed 2 queued track(s), removed 5 event answer(s) and event(s) you host, removed 3 "
+        "moderation case(s) about you or your name from them, and removed your id from 1 server "
+        "setting(s)."
     )
 
 
@@ -412,7 +459,10 @@ def test_forgetme_speaks_german_to_a_german_client() -> None:
     assert kwargs["view"].children[0].item.label == "Meine Daten löschen"
 
 
-def test_the_confirm_click_answers_in_german(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_confirm_click_answers_in_german(
+    monkeypatch: pytest.MonkeyPatch, cases: FakeCases
+) -> None:
+    cases.count = 5
     jobs, settings = FakeJobs(2), FakeSettings(1)
     monkeypatch.setattr(forget_module, "JobStore", lambda db: jobs)
     monkeypatch.setattr(forget_module, "GuildSettingsStore", lambda db: settings)
@@ -428,7 +478,8 @@ def test_the_confirm_click_answers_in_german(monkeypatch: pytest.MonkeyPatch) ->
     assert interaction.edited[0]["embed"].description == (
         "Fertig. 2 Erinnerung(en) und geplante Aufgabe(n) gelöscht, 4 Serien-Abo(s) beendet, "
         "7 Titel aus der Warteschlange entfernt, 3 Event-Antwort(en) und selbst veranstaltete(s) "
-        "Event(s) entfernt und deine ID aus 1 Servereinstellung(en) entfernt."
+        "Event(s) entfernt, 5 Moderationsfall/-fälle über dich oder deinen Namen darin entfernt "
+        "und deine ID aus 1 Servereinstellung(en) entfernt."
     )
 
     expired = interaction_with(FakeBot(db=Named()))
@@ -442,3 +493,48 @@ def test_the_confirm_click_answers_in_german(monkeypatch: pytest.MonkeyPatch) ->
     no_db.locale = discord.Locale.german
     click(ForgetButton(33, int(NOW) + 10), no_db)
     assert no_db.edited[0]["embed"].description.startswith("Aha speichert in dieser Installation")
+
+
+# ------------------------------------------------------------- temporary bans in the warning
+
+
+def test_the_confirmation_lists_every_running_temporary_ban(cases: FakeCases) -> None:
+    ends = datetime(2030, 1, 2, 3, 4, tzinfo=UTC)
+    cases.bans = [(11, ends), (12, ends)]
+    bot = FakeBot(db=Named())
+    bot.guilds = {11: Named(name="Cool *Server*")}  # 12 is a server Aha has since left
+    cog = Forget(cast("Any", bot))
+    ctx = StubContext()
+
+    run(cog, ctx)
+
+    ((_, kwargs),) = ctx.replies
+    text = kwargs["embed"].description
+    stamp = f"<t:{int(ends.timestamp())}:R>"
+    assert text.endswith(
+        "**You have 2 temporary ban(s).** Deleting your data cancels the automatic end of each, "
+        "so the ban lasts until a moderator lifts it. Aha never lifts a ban, and this does not "
+        f"either:\n- Cool \\*Server\\*: would have ended {stamp}\n"
+        f"- a server: would have ended {stamp}"
+    )
+    assert text.startswith("This permanently deletes your pending reminders")
+    assert cases.asked == [33]
+
+
+def test_with_no_temporary_ban_the_confirmation_is_unchanged(cases: FakeCases) -> None:
+    cog = Forget(cast("Any", FakeBot(db=Named())))
+    ctx = StubContext()
+
+    run(cog, ctx)
+
+    ((_, kwargs),) = ctx.replies
+    assert kwargs["embed"].description == (
+        "This permanently deletes your pending reminders, the shows you follow, the tracks you "
+        "queued, your answers to events and the events you host, any moderation cases recorded "
+        "about you, and any other scheduled jobs, and removes your id from server settings you "
+        "changed and from moderation cases you handled (the settings and those cases stay with "
+        "the server). It cannot be undone. Messages you sent and anything Discord stores, "
+        "including any ban or timeout, are not affected.\n\nPress the button within 5 minutes "
+        "to confirm."
+    )
+    assert "temporary ban" not in kwargs["embed"].description
