@@ -39,7 +39,7 @@ MAX_BACKOFF = 3600.0
 _ERROR_LIMIT = 500
 
 
-class UnknownStageError(Exception):
+class UnknownStageError(RuntimeError):
     """The handler does not know the job's payload (an unknown stage in this revision).
 
     The scheduler retries with its normal back-off but never counts this toward the
