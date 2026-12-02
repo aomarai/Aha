@@ -11,6 +11,7 @@ alone and the guild purge removes them. Pure SQL, verified against a real Postgr
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -25,6 +26,8 @@ __all__ = [
     "Rsvp",
     "Summary",
 ]
+
+log = logging.getLogger(__name__)
 
 #: ``scheduled_jobs.kind`` of an event's next step.
 KIND = "event"
@@ -279,9 +282,13 @@ class EventStore:
             )
         groups: dict[str, list[Rsvp]] = {"going": [], "maybe": [], "no": []}
         for row in rows:
-            groups[row["response"]].append(
-                Rsvp(row["user_id"], row["response"], row["guests"], row["note"])
-            )
+            response = row["response"]
+            if response not in _RESPONSES:
+                # An answer a newer revision knows (a waitlist on the event ships with #202):
+                # an older pod skips it rather than crash, and the row stays for the new one.
+                log.debug("Event %s: skipping answer %r from a newer revision", event_id, response)
+                continue
+            groups[response].append(Rsvp(row["user_id"], response, row["guests"], row["note"]))
         return Summary(going=groups["going"], maybe=groups["maybe"], no=groups["no"])
 
     async def cancel(self, event_id: int, purge_at: datetime) -> Event | None:

@@ -375,6 +375,13 @@ def test_a_closed_event_says_so(status: str, notice: str, color_is_warning: bool
     assert (card.color == discord.Colour(0xFEE75C)) is color_is_warning
 
 
+def test_a_status_this_revision_does_not_know_renders_like_an_open_event() -> None:
+    card = render(make_event(status="rescheduled"), Summary([], [], []))
+
+    assert (card.description or "") == "Bring snacks"  # no cancelled/started notice
+    assert card.color != discord.Colour(0xFEE75C)  # not the warning color
+
+
 def test_the_card_is_drawn_in_the_language_of_the_event() -> None:
     card = render(make_event(), Summary([], [], []), "de")
 

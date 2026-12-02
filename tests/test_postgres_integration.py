@@ -1162,6 +1162,35 @@ async def test_answers_are_upserted_and_summarised(store: JobStore) -> None:
         await events.set_rsvp(event_id, 10, "perhaps")
 
 
+async def test_the_summary_skips_an_answer_a_newer_revision_knows(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+
+    assert await events.set_rsvp(event_id, 10, "going", guests=2)
+    async with store._db.acquire() as conn:
+        # The waitlist value ships with #202's migration; until then, loosen the check so the
+        # test can write what a newer revision would.
+        await conn.execute("ALTER TABLE event_rsvps DROP CONSTRAINT event_rsvps_response_check")
+        await conn.execute(
+            "INSERT INTO event_rsvps (event_id, user_id, response, guests, note) "
+            "VALUES ($1, $2, 'waitlist', 1, '')",
+            event_id,
+            11,
+        )
+
+    summary = await events.summary(event_id)
+
+    assert [(r.user_id, r.guests) for r in summary.going] == [(10, 2)]
+    assert summary.maybe == [] and summary.no == []
+    async with store._db.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT response FROM event_rsvps WHERE event_id = $1 AND user_id = $2",
+            event_id,
+            11,
+        )
+    assert row is not None and row["response"] == "waitlist"  # untouched, for a newer pod
+
+
 async def test_nobody_can_answer_a_closed_or_missing_event(store: JobStore) -> None:
     events = _events(store)
     event_id = await _event(events)

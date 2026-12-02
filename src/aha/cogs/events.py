@@ -663,7 +663,8 @@ class Events(commands.Cog):
 
         Each step is a compare-and-swap on the event's ``job_id`` (:meth:`EventStore.advance`), so a
         job that is delivered twice, or that belongs to an event cancelled meanwhile, does nothing
-        the second time.
+        the second time. A stage this revision does not know is raised, so the scheduler retries
+        until a pod that knows it takes the job (docs/scheduler.md).
         """
         store = self._store
         event_id = job.payload.get("event_id")
@@ -682,7 +683,9 @@ class Events(commands.Cog):
         elif stage == "start":
             await self._start(store, event, job)
         else:
-            log.warning("Event job %s has an unknown stage %r", job.id, stage)
+            # A stage a newer release enqueued: retry rather than lose it, a pod that knows the
+            # stage picks the job up (docs/scheduler.md).
+            raise RuntimeError(f"event job {job.id} has an unknown stage {stage!r}")
 
     async def _remind(self, store: EventStore, event: Event, job: Job) -> None:
         """Ping everyone who is going or might go, unless the event is about to start anyway."""

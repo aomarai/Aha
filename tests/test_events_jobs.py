@@ -322,14 +322,16 @@ def test_a_step_for_an_event_that_is_no_longer_open_does_nothing(stage: str) -> 
     assert store.advances == [] and channel.sent == [] and channel.edits == []
 
 
-def test_an_unknown_stage_is_logged_and_ignored(caplog: pytest.LogCaptureFixture) -> None:
+def test_an_unknown_stage_is_raised_so_the_scheduler_retries_the_job() -> None:
     cog, store, _ = setup()
 
-    with caplog.at_level(logging.WARNING):
+    with pytest.raises(RuntimeError) as raised:
         deliver(cog, job("wave"))
 
+    # The scheduler records the error and retries: a pod that knows the stage picks the job up
+    # (docs/scheduler.md). Nothing in the store is touched in the meantime.
+    assert str(raised.value) == "event job 5 has an unknown stage 'wave'"
     assert store.advances == [] and store.drops == []
-    assert "Event job 5 has an unknown stage 'wave'" in [r.getMessage() for r in caplog.records]
 
 
 # ----------------------------------------------------------------------------- cancelling

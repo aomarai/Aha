@@ -41,6 +41,11 @@ bot.scheduler.register("reminder", deliver)
   step a compare-and-swap on the event's `job_id`.
 - **No handler yet?** A job whose `kind` this revision does not know is retried, not dropped: a
   rolling deploy may have a newer pod that does.
+- **An unknown stage is retried, not dropped.** The same rule inside a handler: `aha.cogs.events`
+  raises on a `stage` this revision does not know (a `post` or `skip` a newer release enqueued)
+  instead of completing the job, so a rolling deploy or a rollback cannot lose a step: a pod that
+  knows the stage picks the job up, and until then it retries on the usual schedule and ends dead
+  after five attempts, with the error kept seven days.
 - **Cancellation is not a failure.** On shutdown the lease simply expires.
 
 ## Operating it
