@@ -14,6 +14,7 @@ from aha.cogs.events import PURGE_AFTER, Events
 from aha.eventstore import Rsvp
 from aha.i18n import t
 from aha.jobstore import Job
+from aha.scheduler import UnknownStageError
 from tests.helpers import Named, http_error
 from tests.test_events import (
     NOW,
@@ -322,14 +323,36 @@ def test_a_step_for_an_event_that_is_no_longer_open_does_nothing(stage: str) -> 
     assert store.advances == [] and channel.sent == [] and channel.edits == []
 
 
-def test_an_unknown_stage_is_logged_and_ignored(caplog: pytest.LogCaptureFixture) -> None:
-    cog, store, _ = setup()
+def test_a_user_is_not_shown_an_unknown_answer_from_a_newer_revision() -> None:
+    _cog, store, _ = setup(answers={12: "going", 13: "waitlist"})
 
-    with caplog.at_level(logging.WARNING):
+    listing = run(store.list_for_user(12, 11, 10))
+
+    assert listing == [(store.events[1], Rsvp(12, "going", 0, ""))]
+
+
+def test_an_unknown_stage_is_raised_even_on_a_closed_event() -> None:
+    cog, store, _ = setup(event=replace_event(make_event(id=1, job_id=5), status="cancelled"))
+
+    with pytest.raises(UnknownStageError) as raised:
         deliver(cog, job("wave"))
 
+    # An unknown stage is raised whatever the event's state is: the scheduler retries, the pod
+    # that knows the stage picks the job up (docs/scheduler.md). Nothing in the store changes.
+    assert str(raised.value) == "event job 5 has an unknown stage 'wave'"
     assert store.advances == [] and store.drops == []
-    assert "Event job 5 has an unknown stage 'wave'" in [r.getMessage() for r in caplog.records]
+
+
+def test_an_unknown_stage_is_raised_so_the_scheduler_retries_the_job() -> None:
+    cog, store, _ = setup()
+
+    with pytest.raises(UnknownStageError) as raised:
+        deliver(cog, job("wave"))
+
+    # The scheduler records the error and retries: a pod that knows the stage picks the job up
+    # (docs/scheduler.md). Nothing in the store is touched in the meantime.
+    assert str(raised.value) == "event job 5 has an unknown stage 'wave'"
+    assert store.advances == [] and store.drops == []
 
 
 # ----------------------------------------------------------------------------- cancelling

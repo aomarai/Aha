@@ -6,6 +6,12 @@ for how a release is cut.
 
 ## [Unreleased]
 
+### Fixed
+- Event reads are forward-compatible: the card summary on an older revision skips an answer a
+  newer release added (a waitlist ships with #202) instead of crashing, and an event job whose
+  stage a revision does not know is retried until a pod that knows it takes the job, instead of
+  being completed (#199).
+
 ## [0.5.0] - 2026-11-29
 
 Moderation (#229). Migrations 0010 to 0013 apply on upgrade (`aha migrate` runs first). The bot now

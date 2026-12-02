@@ -11,6 +11,7 @@ alone and the guild purge removes them. Pure SQL, verified against a real Postgr
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -25,6 +26,8 @@ __all__ = [
     "Rsvp",
     "Summary",
 ]
+
+log = logging.getLogger(__name__)
 
 #: ``scheduled_jobs.kind`` of an event's next step.
 KIND = "event"
@@ -216,7 +219,11 @@ class EventStore:
     async def list_for_user(
         self, user_id: int, guild_id: int, limit: int
     ) -> list[tuple[Event, Rsvp]]:
-        """The open events of a server a user answered, soonest first, with their answer."""
+        """The open events of a server a user answered, soonest first, with their answer.
+
+        An answer this revision does not know is dropped from the listing rather than handed to
+        the user as an internal key (no API renders a raw translation key).
+        """
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
                 f"SELECT {_COLUMNS}, r.response, r.guests, r.note, r.user_id AS rsvp_user "
@@ -227,10 +234,19 @@ class EventStore:
                 guild_id,
                 limit,
             )
-        return [
-            (_event(row), Rsvp(row["rsvp_user"], row["response"], row["guests"], row["note"]))
-            for row in rows
-        ]
+        answered: list[tuple[Event, Rsvp]] = []
+        for row in rows:
+            response = row["response"]
+            if response not in _RESPONSES:
+                log.debug("Event %s: ignoring newer-revision response %r", row["id"], response)
+                continue
+            answered.append(
+                (
+                    _event(row),
+                    Rsvp(row["rsvp_user"], response, row["guests"], row["note"]),
+                )
+            )
+        return answered
 
     async def set_rsvp(
         self, event_id: int, user_id: int, response: str, *, guests: int = 0, note: str = ""
@@ -279,9 +295,13 @@ class EventStore:
             )
         groups: dict[str, list[Rsvp]] = {"going": [], "maybe": [], "no": []}
         for row in rows:
-            groups[row["response"]].append(
-                Rsvp(row["user_id"], row["response"], row["guests"], row["note"])
-            )
+            response = row["response"]
+            if response not in _RESPONSES:
+                # An answer a newer revision knows (a waitlist on the event ships with #202):
+                # an older pod skips it rather than crash, and the row stays for the new one.
+                log.debug("Event %s: skipping answer %r from a newer revision", event_id, response)
+                continue
+            groups[response].append(Rsvp(row["user_id"], response, row["guests"], row["note"]))
         return Summary(going=groups["going"], maybe=groups["maybe"], no=groups["no"])
 
     async def cancel(self, event_id: int, purge_at: datetime) -> Event | None:

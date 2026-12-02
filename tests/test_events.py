@@ -93,10 +93,13 @@ class FakeStore:
     async def list_for_user(
         self, user_id: int, guild_id: int, limit: int
     ) -> list[tuple[Event, Rsvp]]:
+        known = {"going", "maybe", "no"}
         return [
             (self.events[event_id], rsvp)
             for (event_id, who), rsvp in self.rsvps.items()
-            if who == user_id and self.events[event_id].guild_id == guild_id
+            if who == user_id
+            and self.events[event_id].guild_id == guild_id
+            and rsvp.response in known
         ][:limit]
 
     async def set_rsvp(
@@ -373,6 +376,24 @@ def test_a_closed_event_says_so(status: str, notice: str, color_is_warning: bool
 
     assert (card.description or "").startswith(f"**{notice}**")
     assert (card.color == discord.Colour(0xFEE75C)) is color_is_warning
+
+
+def test_a_status_this_revision_does_not_know_renders_like_an_open_event() -> None:
+    card = render(make_event(status="rescheduled"), Summary([], [], []))
+
+    assert (card.description or "") == "Bring snacks"  # no cancelled/started notice
+    assert card.color != discord.Colour(0xFEE75C)  # not the warning color
+
+    # and the redraw this pod does for a non-open event never re-attaches the RSVP buttons
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5, status="rescheduled")
+    cog = make(store)
+    channel = FakeChannel()
+    bot = cast("Any", cog.bot)
+    bot.channels[22] = channel
+    # refresh_card's default is buttons=False: a non-open redraw carries no button view
+    run(cog.refresh_card(store.events[1]))
+    assert channel.edits[0]["view"] is None
 
 
 def test_the_card_is_drawn_in_the_language_of_the_event() -> None:

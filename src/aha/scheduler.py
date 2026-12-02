@@ -25,7 +25,7 @@ from typing import Protocol
 
 from aha.jobstore import Job
 
-__all__ = ["DEAD_RETENTION", "Handler", "JobSource", "Scheduler"]
+__all__ = ["DEAD_RETENTION", "Handler", "JobSource", "Scheduler", "UnknownStageError"]
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,17 @@ MAX_BACKOFF = 3600.0
 
 #: Longest error text stored on a failed job.
 _ERROR_LIMIT = 500
+
+
+class UnknownStageError(RuntimeError):
+    """The handler does not know the job's payload (an unknown stage in this revision).
+
+    The scheduler retries with its normal back-off but never counts this toward the
+    dead-letter threshold: during a rolling deploy a compatible pod may not have claimed
+    the job yet, and dead-lettering it would drop the work. A pod that knows the payload
+    will run it once it arrives.
+    """
+
 
 Handler = Callable[[Job], Awaitable[None]]
 
@@ -125,6 +136,23 @@ class Scheduler:
                 raise LookupError(f"no handler registered for {job.kind!r}")
             async with asyncio.timeout(self._handler_timeout):
                 await handler(job)
+        except UnknownStageError as exc:
+            # Not a failure: this revision does not know the payload. Retry on the normal
+            # back-off, but never dead-letter it (a compatible pod may still claim it).
+            log.warning(
+                "Job %s (%s) has a payload this revision does not know; retrying without "
+                "dead-lettering (attempt %d): %s",
+                job.id,
+                job.kind,
+                job.attempts,
+                exc,
+            )
+            await self._store.fail(
+                job.id,
+                f"{type(exc).__name__}: {exc}"[:_ERROR_LIMIT],
+                retry_in=self.retry_delay(job.attempts),
+                dead=False,
+            )
         except Exception as exc:
             dead = job.attempts >= self._max_attempts
             log.exception(
