@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from aha.jobstore import Job
-from aha.scheduler import DEAD_RETENTION, MAX_BACKOFF, Scheduler
+from aha.scheduler import DEAD_RETENTION, MAX_BACKOFF, Scheduler, UnknownStageError
 
 NOW = datetime(2026, 11, 13, tzinfo=UTC)
 
@@ -158,6 +158,30 @@ def test_an_unknown_kind_is_retried_not_lost() -> None:
 
     assert store.failed == [
         (4, "LookupError: no handler registered for 'from-a-newer-release'", 10.0, False)
+    ]
+
+
+def test_an_unknown_stage_is_never_dead_lettered_even_on_the_last_attempt(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def wave(job: Job) -> None:
+        raise UnknownStageError("event job 7 has an unknown stage 'wave'")
+
+    # attempt 5 is exactly max_attempts: a generic failure here would be dead-lettered,
+    # but an unknown stage must survive (a compatible pod may still claim the job).
+    store = FakeStore(_job(7, "event", attempts=5))
+    scheduler = Scheduler(store, max_attempts=5)
+    scheduler.register("event", wave)
+
+    with caplog.at_level(logging.WARNING, logger="aha.scheduler"):
+        _run_once(scheduler)
+
+    assert store.failed == [
+        (7, "UnknownStageError: event job 7 has an unknown stage 'wave'", 480.0, False)
+    ]
+    assert [r.getMessage() for r in caplog.records] == [
+        "Job 7 (event) has a payload this revision does not know; retrying without "
+        "dead-lettering (attempt 5): event job 7 has an unknown stage 'wave'"
     ]
 
 

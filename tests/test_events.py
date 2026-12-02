@@ -93,10 +93,13 @@ class FakeStore:
     async def list_for_user(
         self, user_id: int, guild_id: int, limit: int
     ) -> list[tuple[Event, Rsvp]]:
+        known = {"going", "maybe", "no"}
         return [
             (self.events[event_id], rsvp)
             for (event_id, who), rsvp in self.rsvps.items()
-            if who == user_id and self.events[event_id].guild_id == guild_id
+            if who == user_id
+            and self.events[event_id].guild_id == guild_id
+            and rsvp.response in known
         ][:limit]
 
     async def set_rsvp(

@@ -219,7 +219,11 @@ class EventStore:
     async def list_for_user(
         self, user_id: int, guild_id: int, limit: int
     ) -> list[tuple[Event, Rsvp]]:
-        """The open events of a server a user answered, soonest first, with their answer."""
+        """The open events of a server a user answered, soonest first, with their answer.
+
+        An answer this revision does not know is dropped from the listing rather than handed to
+        the user as an internal key (no API renders a raw translation key).
+        """
         async with self._db.acquire() as conn:
             rows = await conn.fetch(
                 f"SELECT {_COLUMNS}, r.response, r.guests, r.note, r.user_id AS rsvp_user "
@@ -230,10 +234,19 @@ class EventStore:
                 guild_id,
                 limit,
             )
-        return [
-            (_event(row), Rsvp(row["rsvp_user"], row["response"], row["guests"], row["note"]))
-            for row in rows
-        ]
+        answered: list[tuple[Event, Rsvp]] = []
+        for row in rows:
+            response = row["response"]
+            if response not in _RESPONSES:
+                log.debug("Event %s: ignoring newer-revision response %r", row["id"], response)
+                continue
+            answered.append(
+                (
+                    _event(row),
+                    Rsvp(row["rsvp_user"], response, row["guests"], row["note"]),
+                )
+            )
+        return answered
 
     async def set_rsvp(
         self, event_id: int, user_id: int, response: str, *, guests: int = 0, note: str = ""

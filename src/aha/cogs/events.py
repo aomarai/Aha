@@ -38,6 +38,7 @@ from aha.eventtime import WhenError, parse_when, resolve_zone
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import Job
 from aha.replies import reply, respond
+from aha.scheduler import UnknownStageError
 from aha.textutil import clip, plain
 
 __all__ = [
@@ -674,18 +675,27 @@ class Events(commands.Cog):
         if event is None or event.job_id != job.id:
             return  # deleted, cancelled, or this job was already superseded
         stage = job.payload.get("stage")
-        if stage == "purge":
+        if event.status == "open":
+            if stage == "remind":
+                await self._remind(store, event, job)
+                return
+            if stage == "start":
+                await self._start(store, event, job)
+                return
+            if stage == "purge":
+                await store.drop(event.id, job.id)
+                return
+            # A stage a newer release enqueued: retry rather than lose it
+            raise UnknownStageError(f"event job {job.id} has an unknown stage {stage!r}")
+        elif stage == "purge":
             await store.drop(event.id, job.id)
-        elif event.status != "open":
             return
-        elif stage == "remind":
-            await self._remind(store, event, job)
-        elif stage == "start":
-            await self._start(store, event, job)
+        elif stage in {"remind", "start"}:
+            return
         else:
             # A stage a newer release enqueued: retry rather than lose it, a pod that knows the
             # stage picks the job up (docs/scheduler.md).
-            raise RuntimeError(f"event job {job.id} has an unknown stage {stage!r}")
+            raise UnknownStageError(f"event job {job.id} has an unknown stage {stage!r}")
 
     async def _remind(self, store: EventStore, event: Event, job: Job) -> None:
         """Ping everyone who is going or might go, unless the event is about to start anyway."""

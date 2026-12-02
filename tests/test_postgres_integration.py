@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -1162,7 +1163,9 @@ async def test_answers_are_upserted_and_summarised(store: JobStore) -> None:
         await events.set_rsvp(event_id, 10, "perhaps")
 
 
-async def test_the_summary_skips_an_answer_a_newer_revision_knows(store: JobStore) -> None:
+async def test_the_summary_skips_an_answer_a_newer_revision_knows(
+    store: JobStore, caplog: pytest.LogCaptureFixture
+) -> None:
     events = _events(store)
     event_id = await _event(events)
 
@@ -1178,8 +1181,12 @@ async def test_the_summary_skips_an_answer_a_newer_revision_knows(store: JobStor
             11,
         )
 
-    summary = await events.summary(event_id)
+    with caplog.at_level(logging.DEBUG):
+        summary = await events.summary(event_id)
 
+    assert [r.getMessage() for r in caplog.records] == [
+        f"Event {event_id}: skipping answer 'waitlist' from a newer revision"
+    ]
     assert [(r.user_id, r.guests) for r in summary.going] == [(10, 2)]
     assert summary.maybe == [] and summary.no == []
     async with store._db.acquire() as conn:
