@@ -384,6 +384,17 @@ def test_a_status_this_revision_does_not_know_renders_like_an_open_event() -> No
     assert (card.description or "") == "Bring snacks"  # no cancelled/started notice
     assert card.color != discord.Colour(0xFEE75C)  # not the warning color
 
+    # and the redraw this pod does for a non-open event never re-attaches the RSVP buttons
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5, status="rescheduled")
+    cog = make(store)
+    channel = FakeChannel()
+    bot = cast("Any", cog.bot)
+    bot.channels[22] = channel
+    # refresh_card's default is buttons=False: a non-open redraw carries no button view
+    run(cog.refresh_card(store.events[1]))
+    assert channel.edits[0]["view"] is None
+
 
 def test_the_card_is_drawn_in_the_language_of_the_event() -> None:
     card = render(make_event(), Summary([], [], []), "de")
