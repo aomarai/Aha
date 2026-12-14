@@ -77,7 +77,7 @@ RUN mkdir /stage && cp --parents /usr/lib/*-linux-gnu/libgcc_s.so.1 /stage
 # tzdata. No libssl (this Python statically links its own OpenSSL) and no libstdc++.
 # The one extra library the interpreter needs, libgcc_s, is copied from the builder
 # below. The `nonroot` tag runs as UID/GID 65532.
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5 AS runtime
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b AS runtime
 
 # Root-owned and read-only to the bot: it never needs to modify its own code.
 COPY --from=builder /stage/ /
