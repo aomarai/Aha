@@ -197,7 +197,7 @@ def test_main_returns_one_and_logs_when_the_bot_fails(
     (record,) = caplog.records
     assert record.levelno == logging.ERROR
     assert record.getMessage() == "Bot stopped with an unexpected error"
-    assert record.exc_info is not None
+    assert record.exc_info
     assert record.exc_info[1] is error
 
 
