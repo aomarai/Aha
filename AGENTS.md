@@ -39,7 +39,8 @@ it **incrementally**: they restore the campaign the last push to `main` cached a
 mutants their change can affect (mutmut's per-function hashes and caller tracking, plus
 `scripts/mutation_invalidate.py`, which resets mutants covered by changed test files and every unkilled
 one, and deletes the cache when shared test code changes); a watched non-Python change (`uv.lock`,
-`pyproject.toml`) re-tests everything (`on_dependency_change = "rerun"`); the locales and migrations
+`pyproject.toml`) only warns (`on_dependency_change = "warn"`), so a dependency-only change keeps
+the cached verdicts and re-tests only what the hashes and invalidation script reset; the locales and migrations
 are not watched, because the invalidation script re-copies a changed one and most features touch them. Every push to
 `main` runs the full campaign from scratch and saves it, so a stale verdict cannot outlive one merge;
 the gate always scores the whole campaign. Everything that can be is cached in the Actions cache
