@@ -88,13 +88,15 @@ do_not_mutate = [
 ]
 pytest_add_cli_args_test_selection = ["tests/"]
 pytest_add_cli_args = ["--no-cov", "-q", "-p", "no:cacheprovider"]
-# Incremental runs (CI on pull requests reuse main's campaign, scripts/mutation_invalidate.py): a
-# change to a watched non-Python file (uv.lock, pyproject.toml) re-tests every mutant instead of
-# keeping cached verdicts. The message catalogues and migrations are NOT watched: nearly every
-# feature changes them, which would make every pull request a full run, and
-# scripts/mutation_invalidate.py already refreshes mutmut's copy of a changed data file under src/.
-# Workflow files cannot change a test outcome.
-on_dependency_change = "rerun"
+# Incremental runs (CI on pull requests reuse main's campaign, scripts/mutation_invalidate.py):
+# a change to a watched non-Python file (uv.lock, pyproject.toml) warns instead of re-testing
+# every mutant -- mutmut's per-function hashes and config fingerprint, plus the invalidation
+# script, decide what is stale, so a dependency-only change re-tests only what it can affect.
+# A push to main still runs the full campaign from scratch and saves it. The message catalogues
+# and migrations are NOT watched: nearly every feature changes them, which would make every pull
+# request a full run, and scripts/mutation_invalidate.py already refreshes mutmut's copy of a
+# changed data file under src/. Workflow files cannot change a test outcome.
+on_dependency_change = "warn"
 cache_invalidation_exclude = [".github/*", "src/aha/locales/*", "src/aha/migrations/*"]
 
 # Coverage config. The SonarQube job additionally passes `--cov-report=xml` on

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Prepare a cached mutmut campaign for an incremental run (CI on pull requests).
 
-CI restores ``mutants/`` from the last full campaign on ``main``. mutmut 3.8 then re-tests only the
-mutants of functions whose code changed (and their callers, ``track_dependencies``), and with
-``on_dependency_change = "rerun"`` it starts over when a non-Python file it watches changes
-(``uv.lock``, ``pyproject.toml``; the locales and migrations are excluded in ``pyproject.toml``
-because nearly every feature changes them). What it cannot see, and this script handles:
+CI restores ``mutants/`` from the last full campaign on ``main``. mutmut then re-tests only the
+mutants of functions whose code changed (and their callers, ``track_dependencies``); a change
+to a watched non-Python file (``uv.lock``, ``pyproject.toml``) only warns (``on_dependency_change
+= "warn"``; the locales and migrations are excluded in ``pyproject.toml`` because nearly every
+feature changes them), so a dependency-only change keeps the cached verdicts. What it cannot
+see, and this script handles:
 
 * **Edited or deleted tests.** A weakened assertion must not keep a cached kill. Every mutant of a
   function covered by a test in a changed test file is reset, so mutmut runs it again.

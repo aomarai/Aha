@@ -101,6 +101,19 @@ def test_mutants_covered_by_a_changed_test_file_and_every_unkilled_mutant_are_re
     )
 
 
+def test_a_lock_only_change_keeps_cached_verdicts(tmp_path: Path) -> None:
+    # A dependency-only change must not throw away a cached campaign: only the mutants
+    # the invalidation step can affect are reset (none here), so mutmut re-tests
+    # only what its per-function hashes and config fingerprint say is stale.
+    meta = cache(tmp_path, codes={f"{BOT}__mutmut_1": 1, f"{VOICE}__mutmut_1": 1})
+    git, _ = git_reporting("uv.lock\npyproject.toml\n")
+
+    message = inv.prepare(tmp_path, git)
+
+    assert codes_of(meta) == {f"{BOT}__mutmut_1": 1, f"{VOICE}__mutmut_1": 1}
+    assert message.endswith("0 verdict(s) reset, 0 stale file(s) removed, 0 data file(s) refreshed")
+
+
 def test_an_untracked_test_file_counts_as_changed(tmp_path: Path) -> None:
     meta = cache(tmp_path, codes={f"{BOT}__mutmut_1": 1, f"{VOICE}__mutmut_1": 1})
     git, _ = git_reporting("", untracked="tests/test_bot.py\n")
@@ -250,7 +263,7 @@ def test_only_the_files_that_can_change_every_verdict_are_watched_by_mutmut() ->
     def watched(path: str) -> bool:
         return not any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
-    assert settings["on_dependency_change"] == "rerun"
+    assert settings["on_dependency_change"] == "warn"
     assert watched("uv.lock") and watched("pyproject.toml")
     assert not watched("src/aha/locales/en-US.json")
     assert not watched("src/aha/locales/de.json")
