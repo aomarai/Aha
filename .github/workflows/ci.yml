@@ -103,6 +103,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Check out the pull request's head, not the merge commit GitHub generates for it:
+          # mutmut records HEAD as the cached campaign's baseline, and a merge commit is not
+          # fetched on the next run, so scripts/mutation_invalidate.py would delete the cache
+          # as unknowable and the run would go full. The head SHA is a real commit.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           # The incremental run diffs against the commit the cached campaign was built from.
           fetch-depth: 0
 
