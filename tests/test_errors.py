@@ -82,7 +82,7 @@ def test_prefix_unexpected_error_is_logged_with_context_and_hides_internals(
         f"Unexpected error in command ping (error_id={error_id} guild=11 channel=22 user=33)"
     )
     assert cast("tuple[Any, ...]", record.args) == ("ping", error_id, 11, 22, 33)
-    assert record.exc_info is not None
+    assert record.exc_info
     assert record.exc_info[1] is boom
     assert_reply(
         ctx.replies,
@@ -187,7 +187,7 @@ def test_app_unexpected_error_replies_and_logs_context(
         f"Unexpected error in command ping (error_id={error_id} guild=11 channel=22 user=33)"
     )
     assert cast("tuple[Any, ...]", record.args) == ("ping", error_id, 11, 22, 33)
-    assert record.exc_info is not None
+    assert record.exc_info
     assert record.exc_info[1] is boom
     ((kind, content, kwargs),) = interaction.sent
     assert kind == "response"

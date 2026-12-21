@@ -573,7 +573,9 @@ def test_the_command_metadata() -> None:
 
 
 def complete(cog: Shows, current: str) -> list[Any]:
-    return asyncio.run(cast("Any", cog).show_autocomplete(cast("Any", Named()), current))
+    return cast(
+        "list[Any]", asyncio.run(cast("Any", cog).show_autocomplete(cast("Any", Named()), current))
+    )
 
 
 def test_autocomplete_offers_shows_with_their_year_and_the_id_as_value() -> None:
@@ -715,7 +717,9 @@ def test_unwatch_without_a_database_says_so() -> None:
 
 def followed_choices(cog: Shows, current: str, user_id: int = 33) -> list[Any]:
     interaction = cast("Any", Named(user=Named(id=user_id)))
-    return asyncio.run(cast("Any", cog).followed_autocomplete(interaction, current))
+    return cast(
+        "list[Any]", asyncio.run(cast("Any", cog).followed_autocomplete(interaction, current))
+    )
 
 
 def test_unwatch_autocomplete_offers_the_callers_matching_shows() -> None:

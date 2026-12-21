@@ -51,7 +51,7 @@ def test_a_failing_task_is_logged_with_its_name_and_the_loop_survives(
 
     assert survivor == ["ran"]
     assert [record.getMessage() for record in caplog.records] == ["Background task flaky failed"]
-    assert caplog.records[0].exc_info is not None
+    assert caplog.records[0].exc_info
     assert caplog.records[0].exc_info[0] is _BoomError
     assert len(registry) == 0
 
