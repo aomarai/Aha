@@ -43,9 +43,18 @@ CATEGORY_ORDER = ("Info", "Fun", "Admin")
 
 
 def category_of(command: Any) -> str:
-    """Return the help category a command declares via ``extras={"category": ...}``."""
-    declared = (getattr(command, "extras", None) or {}).get("category")
-    return str(declared) if declared else DEFAULT_CATEGORY
+    """Return the help category a command declares via ``extras={"category": ...}``.
+
+    A subcommand declares none of its own and inherits the category of the group it
+    hangs off (#197 puts the ``extras`` on the group), so the chain is walked up.
+    """
+    node: Any = command
+    while node is not None:
+        declared = (getattr(node, "extras", None) or {}).get("category")
+        if declared:
+            return str(declared)
+        node = getattr(node, "parent", None)
+    return DEFAULT_CATEGORY
 
 
 def group_by_category(commands_: Iterable[Any]) -> list[tuple[str, list[str]]]:
@@ -118,9 +127,27 @@ def paginate(lines: list[str], limit: int = PAGE_LIMIT) -> list[str]:
     return pages
 
 
+def _is_visible(command: Any) -> bool:
+    """A command is listed unless it, or one of the groups above it, is hidden."""
+    node: Any = command
+    while node is not None:
+        if node.hidden:
+            return False
+        node = getattr(node, "parent", None)
+    return True
+
+
 def build_pages(bot: BotLike) -> list[str]:
-    """Build the help pages from the bot's current commands."""
-    visible = [command for command in bot.walk_commands() if not command.hidden]
+    """Build the help pages from the bot's current commands.
+
+    A group is never listed itself: its subcommands are, as ``/announce create``,
+    under the category the group declares (#197).
+    """
+    visible = [
+        command
+        for command in bot.walk_commands()
+        if _is_visible(command) and not isinstance(command, commands.GroupMixin)
+    ]
     return paginate_sections(group_by_category(visible), PAGE_LIMIT)
 
 

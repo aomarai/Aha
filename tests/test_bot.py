@@ -826,6 +826,16 @@ def test_disabling_a_group_disables_its_subcommands() -> None:
         asyncio.run(bot.ensure_command_enabled(11, "poll results"))
 
 
+def test_disabling_a_single_subcommand_leaves_its_siblings_enabled() -> None:
+    bot = _settings_bot(_FakeSettings({"poll results"}))
+
+    with pytest.raises(CommandDisabled) as caught:
+        asyncio.run(bot.ensure_command_enabled(11, "poll results"))
+
+    assert str(caught.value) == "poll results is disabled in this server"
+    asyncio.run(bot.ensure_command_enabled(11, "poll votes"))
+
+
 def test_an_enabled_command_and_the_other_commands_pass() -> None:
     bot = _settings_bot(_FakeSettings({"roll"}))
 

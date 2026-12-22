@@ -12,6 +12,7 @@ import discord
 import pytest
 from discord import app_commands
 
+from aha.bot import AhaBot
 from aha.i18n import (
     DEFAULT_LOCALE,
     DESCRIPTION_LIMIT,
@@ -21,7 +22,16 @@ from aha.i18n import (
     locale_of,
     t,
 )
-from tests.helpers import Named, StubContext, StubInteraction, as_interaction
+from tests.helpers import Named, StubContext, StubInteraction, as_interaction, sample_bot
+
+
+def _group_texts(bot: AhaBot) -> list[str]:
+    """Every group and subcommand description the tree carries (not parameters)."""
+    texts: list[str] = []
+    for command in bot.tree.walk_commands():
+        if isinstance(command, app_commands.Group) or getattr(command, "parent", None) is not None:
+            texts.append(str(command.description))
+    return texts
 
 
 def catalogue() -> Catalogue:
@@ -230,6 +240,36 @@ def test_every_command_translation_fits_discord_and_names_a_real_command() -> No
         for english, translated in c._commands[locale].items():
             assert english in descriptions, f"{locale}: stale entry {english!r}"
             assert 1 <= len(translated) <= DESCRIPTION_LIMIT, f"{locale}: {english!r}"
+
+
+def test_group_and_subcommand_descriptions_have_de_entries() -> None:
+    """#197 guard: a group or subcommand description in the shipped tree needs a de entry.
+
+    No group ships yet, so the production half guards the epics that add one (#198); the
+    sample cog proves the check itself is not vacuous.
+    """
+    from aha.bot import COG_MODULES
+    from aha.config import Settings
+
+    de = default_catalogue()._commands["de"]
+
+    async def production_texts() -> list[str]:
+        bot = AhaBot(Settings(token="test-token"))
+        for module in COG_MODULES:
+            await bot.load_extension(module)
+        return _group_texts(bot)
+
+    async def sample_texts() -> list[str]:
+        return _group_texts(await sample_bot())
+
+    assert [text for text in asyncio.run(production_texts()) if text not in de] == []
+
+    sample = asyncio.run(sample_texts())
+    assert set(sample) == {
+        "Post the server's announcements.",
+        "Create an announcement.",
+        "List recent announcements.",
+    }
 
 
 def test_the_json_files_are_utf8_and_end_with_a_newline() -> None:

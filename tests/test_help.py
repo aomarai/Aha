@@ -17,6 +17,7 @@ from aha.cogs.help import (
     DEFAULT_CATEGORY,
     Help,
     HelpButton,
+    build_pages,
     category_of,
     group_by_category,
     paginate,
@@ -33,6 +34,7 @@ from tests.helpers import (
     as_interaction,
     assert_no_mentions,
     assert_reply,
+    sample_bot,
     stub_command,
 )
 
@@ -486,3 +488,49 @@ def test_a_german_click_on_an_emptied_menu_speaks_german() -> None:
     asyncio.run(item.callback(as_interaction(interaction)))
 
     assert interaction.edited[0]["content"] == "Keine Befehle verfügbar."
+
+
+# ------------------------------------------------------------------------- groups (#197)
+
+
+def test_a_subcommand_inherits_the_category_its_group_declares() -> None:
+    group = Named(qualified_name="announce", extras={"category": "Admin"})
+    inheriting = Named(qualified_name="announce create", description="", parent=group)
+    overriding = Named(
+        qualified_name="announce purge", description="", extras={"category": "Fun"}, parent=group
+    )
+
+    assert category_of(group) == "Admin"
+    assert category_of(inheriting) == "Admin"
+    assert category_of(overriding) == "Fun"
+
+
+def test_a_group_is_not_listed_but_its_subcommands_are() -> None:
+    bot = asyncio.run(sample_bot())
+
+    text = "\n".join(build_pages(bot))
+
+    assert "`/announce create` — Create an announcement." in text
+    assert "`/announce list` — List recent announcements." in text
+    assert "`/announce` —" not in text  # the group itself never appears
+
+
+def test_the_real_subcommands_inherit_the_groups_category() -> None:
+    bot = asyncio.run(sample_bot())
+
+    create = bot.get_command("announce create")
+    listing = bot.get_command("announce list")
+
+    assert create is not None
+    assert listing is not None
+    assert category_of(create) == "Info"
+    assert category_of(listing) == "Info"
+
+
+def test_hiding_a_group_hides_its_subcommands() -> None:
+    bot = asyncio.run(sample_bot())
+    group = bot.get_command("announce")
+    assert group is not None
+    group.hidden = True
+
+    assert build_pages(bot) == []

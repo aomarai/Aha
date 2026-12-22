@@ -102,10 +102,19 @@ every change must keep:
 - Cogs live in `src/aha/cogs/`, each exposing `async def setup(bot)`. **Adding a cog requires
   appending its dotted path to `COG_MODULES` in `bot.py`** (a test asserts all entries are under
   `aha.cogs.`).
-- Use `aha.commands.hybrid_command`, not `discord.ext.commands.hybrid_command`, for hybrid
-  commands. They are slash commands only: the bot subscribes to no message events (the `@Aha`
-  mention surface was removed, #101), so the prefix half never fires. The wrapper exists purely so
-  mypy strict accepts the decorator on cog methods without `# type: ignore`.
+- Use `aha.commands.hybrid_command` / `aha.commands.hybrid_group`, not
+  `discord.ext.commands.hybrid_command` / `hybrid_group`, for hybrid commands and groups. They
+  are slash commands only: the bot subscribes to no message events (the `@Aha` mention surface
+  was removed, #101), so the prefix half never fires. The wrappers exist purely so mypy strict
+  accepts the decorators on cog methods without `# type: ignore`.
+- A group declares its subcommands with `aha.commands.hybrid_subcommand(group, ...)` (the
+  mypy-safe `HybridGroup.command()` shortcut); each subcommand is a hybrid command, so
+  `prepare()` checks, cooldowns and error handling apply to it like anywhere else.
+  `app_commands.default_permissions`, `app_commands.guild_only` (applied below the group
+  decorator, like for commands) and the `extras` category sit on the group (#197): `/help` and
+  `docs/commands.md` list subcommands as `/group sub` under the group's category, and
+  `aha.cmdsync` prunes and sorts nested option lists, so reordering subcommands is never a
+  sync difference.
 - Hybrid commands run `prepare()` on the slash path too, so `commands.cooldown`,
   `commands.guild_only`, and `commands.has_permissions` apply to both surfaces.
   `app_commands.default_permissions` (Discord-side visibility) and `app_commands.checks.*`
@@ -120,8 +129,9 @@ every change must keep:
   Module-level logger: `log = logging.getLogger(__name__)`; use %-style log args.
 - Line length 100; ruff rule set is in `pyproject.toml`. No `# type: ignore` — fix types instead.
 - Every command declares its `/help` category: `@hybrid_command(..., extras={"category": "Info"})`
-  (`Info`, `Fun`, `Admin`; a test fails for a command without one). `/help` groups by it, with
-  headers only when more than one category exists.
+  (`Info`, `Fun`, `Admin`; a test fails for a command without one). A group declares the category
+  for its subcommands, which inherit it. `/help` groups by it, with headers only when more than
+  one category exists.
 - Cog replies go through `aha.replies.reply`, which defaults to
   `allowed_mentions=AllowedMentions.none()`; never call `ctx.reply` directly, or user text can
   ping roles or `@everyone`. A bot-wide per-user budget is enforced by
@@ -245,13 +255,15 @@ every change must keep:
   posts a card with Going / Maybe / Can't go buttons (`RsvpButton`, `aha:rsvp:<answer>:<event id>`,
   all state in the database, the card is always redrawn from it); Going opens a second modal for
   guests and a note. Modals are the one in-memory exception (docs/components.md rule 5): the create
-  modal carries only the lead time, the Going modal only the event id. Their `on_error` cannot be
-  overridden type-correctly, so every submit goes through `_guard`. An event owns one live
-  `scheduled_jobs` row (kind `event`, guild id only, so the per-user job purge leaves it alone and
-  `/forgetme` deletes the events a person hosts through `EventStore.purge_user`). `eventstore.py` is
-  pure SQL, excluded from mutation, covered by the real-PostgreSQL tests. The commands are flat
-  (`/event`, `/events`, `/myevents`, `/cancelevent`) because help, the docs generator and the
-  translator have no command-group support yet.
+  modal carries only the lead time, the edit modal the event id with its version, the Going modal
+  only the event id. Their `on_error` cannot be overridden type-correctly, so every submit goes
+  through `_guard`. An event owns one live `scheduled_jobs` row (kind `event`, guild id only, so
+  the per-user job purge leaves it alone and `/forgetme` deletes the events a person hosts through
+  `EventStore.purge_user`). `eventstore.py` is pure SQL, excluded from mutation, covered by the
+  real-PostgreSQL tests. `/editevent` edits an open event through a prefilled form checked
+  against its version. The commands stay flat (`/event`, `/events`, `/myevents`, `/editevent`,
+  `/cancelevent`); groups are supported since #197 (`aha.commands.hybrid_group`), but regrouping
+  `/event` is a breaking change proposed in #198.
 - Moderation (`aha.modperms`, `aha.moderation`, `aha.modcasestore`, `aha.modlog`, `cogs/moderation.py`,
   `cogs/modlog.py`, `cogs/modsetup.py`, #229): Discord is the system of record for a sanction and a
   case is Aha's note about it, so deleting a case never lifts a ban. `modperms.check_action` (pure)

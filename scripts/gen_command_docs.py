@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from aha.bot import COG_MODULES, AhaBot
+from aha.cogs.help import category_of
 from aha.config import Settings
 
 __all__ = ["OUTPUT", "build_markdown", "main"]
@@ -95,7 +96,10 @@ def _option_row(parameter: Any) -> str:
 def _slash(command: app_commands.Command[Any, ..., Any], bot: AhaBot) -> tuple[str, str]:
     """The category and the Markdown section of one slash command."""
     text_command = bot.get_command(command.qualified_name)
-    category = str(text_command.extras.get("category", "Other")) if text_command else "Other"
+    # ``/help``'s own rules, so the reference groups a command exactly like the menu (#197):
+    # a subcommand inherits the category its group declares.
+    category = category_of(text_command) if text_command is not None else "Other"
+    group = command.parent
     options = " ".join(
         f"<{p.display_name}>" if p.required else f"[{p.display_name}]" for p in command.parameters
     )
@@ -109,9 +113,12 @@ def _slash(command: app_commands.Command[Any, ..., Any], bot: AhaBot) -> tuple[s
     if cooldown is not None:
         scope = _SCOPES[cast("Any", text_command)._buckets.type]
         facts.append(f"cooldown: {cooldown.rate} per {cooldown.per:g} s {scope}")
-    if command.guild_only:
+    if command.guild_only or (group is not None and group.guild_only):
         facts.append("servers only")
     needs = _permissions(command.default_permissions)
+    if needs is None and group is not None:
+        # A subcommand's payload omits Discord-side permissions; its group carries them.
+        needs = _permissions(group.default_permissions)
     if needs:
         facts.append(f"needs: {needs}")
     if facts:
@@ -125,13 +132,8 @@ def _menu(command: app_commands.ContextMenu) -> str:
     return f"### {command.name} ({kind} menu)\n\nRight-click a {kind}: **{where}**.\n"
 
 
-@functools.cache
-def build_markdown() -> str:
-    """The whole reference as Markdown (deterministic, so it can be compared with the file).
-
-    Cached: building loads every cog into a throwaway bot, which hooks process-wide loggers.
-    """
-    bot = asyncio.run(_bot())
+def _markdown(bot: AhaBot) -> str:
+    """The whole reference as Markdown from ``bot``'s tree (deterministic)."""
     sections: dict[str, list[tuple[str, str]]] = {}
     for command in bot.tree.walk_commands():
         if isinstance(command, app_commands.Command):
@@ -156,6 +158,15 @@ def build_markdown() -> str:
         parts.append("## Context menus\n")
         parts.extend(menus)
     return "\n".join(parts).rstrip() + "\n"
+
+
+@functools.cache
+def build_markdown() -> str:
+    """The whole reference as Markdown (deterministic, so it can be compared with the file).
+
+    Cached: building loads every cog into a throwaway bot, which hooks process-wide loggers.
+    """
+    return _markdown(asyncio.run(_bot()))
 
 
 def _write_atomically(path: Path, text: str) -> None:
