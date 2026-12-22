@@ -42,8 +42,9 @@ Edit one of your events.
 | Option | Required | Description |
 |--------|----------|-------------|
 | `event` | yes | The event to edit. |
+| `role` | no | The role to ping: leave it to keep, or pick to change or clear it. |
 
-Usage: `/editevent <event>`
+Usage: `/editevent <event> [role]`
 
 *cooldown: 1 per 5 s per user; servers only.*
 
@@ -54,8 +55,10 @@ Create an event people can sign up for.
 | Option | Required | Description |
 |--------|----------|-------------|
 | `lead` | no | How long before the start to remind people, like 30m or 1d. |
+| `role` | no | Ping a role when the event is posted and reminded. |
+| `ping` | no | Who the reminder pings: the people who answered, the role, or both. Choices: `attendees` (Attendees); `role` (Role); `both` (Role and attendees). |
 
-Usage: `/event [lead]`
+Usage: `/event [lead] [role] [ping]`
 
 *cooldown: 1 per 30 s per user; servers only; needs: Manage Events.*
 

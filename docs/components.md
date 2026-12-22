@@ -42,9 +42,10 @@ handler to prove it survives a restart.
 A modal (`discord.ui.Modal`) is a form, and it is in memory like a `View`: it is lost on a restart
 and cannot be registered as a dynamic item. The rule-5 exception covers it, with these limits:
 
-- **It carries one small value and nothing else.** `/event`'s create modal holds the reminder lead
-  time, its Going modal the event id, and `/editevent`'s edit modal the event id with the version
-  it was prefilled from; `on_submit` reads everything else from the database, so a stale modal can
+- **It carries a few small values (ids, numbers) and nothing else.** `/event`'s create modal holds
+  the reminder lead time, the role to ping and its mode (#201), its Going modal the event id, and
+  `/editevent`'s edit modal the event id with the version it was prefilled from and the role change
+  the command resolved; `on_submit` reads everything else from the database, so a stale modal can
   at worst be refused.
 - **Opening it must be the first response** (`interaction.response.send_modal`), within three
   seconds, so do no database work before it. Check what you need in `on_submit`. The one documented

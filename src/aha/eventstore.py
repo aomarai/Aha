@@ -60,6 +60,10 @@ class EventChanges:
     starts_at: datetime
     lead_seconds: int
     zone: str | None
+    #: The role the reminder pings, or ``None`` when the event has none (#201).
+    ping_role_id: int | None = None
+    #: ``attendees``, ``role`` or ``both``: who the reminder pings (#201).
+    ping_mode: str = "attendees"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +84,10 @@ class Event:
     locale: str
     #: The IANA zone the host typed, or ``None`` for events created before #200 (shown in UTC).
     zone: str | None
+    #: The role the reminder pings, or ``None`` (#201). Guild data, never a person's.
+    ping_role_id: int | None
+    #: ``attendees``, ``role`` or ``both``: who the reminder pings (#201).
+    ping_mode: str
     #: Optimistic-concurrency version, bumped by every edit (#200).
     version: int
     #: The live ``scheduled_jobs`` row, or ``None`` when the chain ended.
@@ -112,7 +120,8 @@ class Summary:
 
 _COLUMNS = (
     "e.id, e.guild_id, e.channel_id, e.message_id, e.host_id, e.title, e.description, "
-    "e.starts_at, e.lead_seconds, e.status, e.locale, e.zone, e.version, e.job_id"
+    "e.starts_at, e.lead_seconds, e.status, e.locale, e.zone, e.ping_role_id, e.ping_mode, "
+    "e.version, e.job_id"
 )
 
 _PURGE_HOST = "DELETE FROM events WHERE host_id = $1 RETURNING job_id"
@@ -133,6 +142,8 @@ def _event(row: Any) -> Event:
         status=row["status"],
         locale=row["locale"],
         zone=row["zone"],
+        ping_role_id=row["ping_role_id"],
+        ping_mode=row["ping_mode"],
         version=row["version"],
         job_id=row["job_id"],
     )
@@ -172,6 +183,8 @@ class EventStore:
         lead_seconds: int,
         locale: str,
         zone: str,
+        ping_role_id: int | None = None,
+        ping_mode: str = "attendees",
         run_at: datetime,
         payload: dict[str, Any],
         guild_limit: int,
@@ -200,8 +213,8 @@ class EventStore:
             event_id = int(
                 await conn.fetchval(
                     "INSERT INTO events (guild_id, channel_id, host_id, title, description, "
-                    "starts_at, lead_seconds, locale, zone) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+                    "starts_at, lead_seconds, locale, zone, ping_role_id, ping_mode) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
                     guild_id,
                     channel_id,
                     host_id,
@@ -211,6 +224,8 @@ class EventStore:
                     lead_seconds,
                     locale,
                     zone,
+                    ping_role_id,
+                    ping_mode,
                 )
             )
             job_id = await _enqueue(conn, event_id, guild_id, run_at, payload)
@@ -242,13 +257,16 @@ class EventStore:
                 raise EventConflictError(f"event {event_id} moved past version {version}")
             await conn.execute(
                 "UPDATE events SET title = $2, description = $3, starts_at = $4, "
-                "lead_seconds = $5, zone = $6, version = version + 1 WHERE id = $1",
+                "lead_seconds = $5, zone = $6, ping_role_id = $7, ping_mode = $8, "
+                "version = version + 1 WHERE id = $1",
                 event_id,
                 changes.title,
                 changes.description,
                 changes.starts_at,
                 changes.lead_seconds,
                 changes.zone,
+                changes.ping_role_id,
+                changes.ping_mode,
             )
             job_id = row["job_id"]
             if reschedule:
@@ -274,6 +292,8 @@ class EventStore:
             starts_at=changes.starts_at,
             lead_seconds=changes.lead_seconds,
             zone=changes.zone,
+            ping_role_id=changes.ping_role_id,
+            ping_mode=changes.ping_mode,
             version=int(row["version"]) + 1,
             job_id=job_id,
         )

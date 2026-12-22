@@ -10,7 +10,7 @@ import discord
 import pytest
 
 from aha.cogs import events as events_module
-from aha.cogs.events import PURGE_AFTER, Events
+from aha.cogs.events import PURGE_AFTER, Events, _mention_chunks
 from aha.eventstore import Rsvp
 from aha.i18n import t
 from aha.jobstore import Job
@@ -20,8 +20,11 @@ from tests.test_events import (
     NOW,
     START,
     FakeStore,
+    RoleChannel,
     make,
     make_event,
+    make_guild,
+    make_role,
     replace_event,
     run,
     use,
@@ -68,8 +71,8 @@ def job(stage: str, *, job_id: int = 5, event_id: int = 1, **payload: Any) -> Jo
 
 
 def setup(
-    *, answers: dict[int, str] | None = None, event: Any = None, channel: Channel | None = None
-) -> tuple[Events, FakeStore, Channel]:
+    *, answers: dict[int, str] | None = None, event: Any = None, channel: Any = None
+) -> tuple[Events, FakeStore, Any]:
     store = FakeStore()
     store.events[1] = event or make_event(id=1, job_id=5, message_id=9)
     for user_id, response in (answers or {}).items():
@@ -477,3 +480,234 @@ def test_a_long_title_is_cut_at_eighty_characters_in_the_reminder(
     deliver(cog, job("remind"))
 
     assert f"**{'t' * 79}…**" in channel.sent[0][0]
+
+
+# ----------------------------------------------------------------------------- role pings (#201)
+
+
+def role_event(ping_role_id: int | None, ping_mode: str) -> Any:
+    """An event of the fixtures whose reminder pings ``ping_mode`` (#201)."""
+    return replace_event(
+        make_event(id=1, job_id=5, message_id=9),
+        ping_role_id=ping_role_id,
+        ping_mode=ping_mode,
+    )
+
+
+def test_the_reminder_pings_the_role_when_nobody_answered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cog, store, channel = setup(event=role_event(700, "role"))
+    cast("Any", cog.bot).guilds[11] = make_guild(make_role(700))
+    use(cog, monkeypatch)
+
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    ((content, kwargs),) = channel.sent
+    unix = int(START.timestamp())
+    assert content == (
+        f"**Game night** starts <t:{unix}:R>.\nhttps://discord.com/channels/11/22/9\n<@&700>"
+    )
+    allowed = kwargs["allowed_mentions"]
+    assert allowed.everyone is False and allowed.users is False
+    assert [role.id for role in allowed.roles] == [700]
+    assert kwargs["nonce"] == "ev5.0"
+    assert store.advances == [(1, 5, START, {"stage": "start"}, None)]
+    assert "will not notify" not in caplog.text  # a mentionable role never trips the warning
+
+
+def test_both_mode_pings_the_role_and_the_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    cog, _, channel = setup(answers={10: "going"}, event=role_event(700, "both"))
+    cast("Any", cog.bot).guilds[11] = make_guild(make_role(700))
+    use(cog, monkeypatch)
+
+    deliver(cog, job("remind"))
+
+    ((content, kwargs),) = channel.sent
+    unix = int(START.timestamp())
+    assert content == (
+        f"**Game night** starts <t:{unix}:R>.\nhttps://discord.com/channels/11/22/9\n<@&700> <@10>"
+    )
+    allowed = kwargs["allowed_mentions"]
+    assert [user.id for user in allowed.users] == [10]
+    assert [role.id for role in allowed.roles] == [700]
+
+
+def test_attendees_mode_ignores_the_stored_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    cog, _, channel = setup(answers={10: "going"}, event=role_event(700, "attendees"))
+    cast("Any", cog.bot).guilds[11] = make_guild(make_role(700))
+    use(cog, monkeypatch)
+
+    deliver(cog, job("remind"))
+
+    ((content, kwargs),) = channel.sent
+    assert content.endswith("<@10>")
+    allowed = kwargs["allowed_mentions"]
+    assert [user.id for user in allowed.users] == [10] and allowed.roles is False
+
+
+def test_a_deleted_role_falls_back_to_the_answers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cog, _, channel = setup(answers={10: "going"}, event=role_event(700, "role"))
+    cast("Any", cog.bot).guilds[11] = make_guild()  # the role is gone from the server
+    use(cog, monkeypatch)
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    ((content, kwargs),) = channel.sent
+    assert content.endswith("<@10>")
+    assert kwargs["allowed_mentions"].roles is False
+    messages = [record.getMessage() for record in caplog.records]
+    assert "Event 1: the ping role 700 is gone; pinging the attendees instead" in messages
+
+
+def test_a_deleted_role_with_no_answers_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cog, store, channel = setup(event=role_event(700, "role"))
+    cast("Any", cog.bot).guilds[11] = make_guild()
+    use(cog, monkeypatch)
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    assert channel.sent == []
+    assert "the ping role 700 is gone" in caplog.text
+    assert store.advances == [(1, 5, START, {"stage": "start"}, None)]
+
+
+def test_a_vanished_server_falls_back_like_a_deleted_role(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cog, _, channel = setup(answers={10: "going"}, event=role_event(700, "role"))
+    # bot.guilds stays empty: the server itself is gone from the cache
+    use(cog, monkeypatch)
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    ((content, _),) = channel.sent
+    assert content.endswith("<@10>")
+    assert "the ping role 700 is gone" in caplog.text
+
+
+def test_a_quiet_role_is_sent_and_logged_when_aha_lacks_the_permission(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The jobs ``Channel`` is a plain Messageable: no ``permissions_for`` at all.
+    role = make_role(700, mentionable=False)
+    cog, _, channel = setup(answers={10: "going"}, event=role_event(700, "both"))
+    cast("Any", cog.bot).guilds[11] = make_guild(role, me=Named())
+    use(cog, monkeypatch)
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    ((content, kwargs),) = channel.sent
+    assert "<@&700> <@10>" in content
+    messages = [record.getMessage() for record in caplog.records]
+    assert (
+        "Event 1: the ping role 700 is not mentionable and Aha may not Mention "
+        "Everyone; the ping will not notify" in messages
+    )
+    assert [role_id.id for role_id in kwargs["allowed_mentions"].roles] == [700]
+
+
+def test_a_quiet_role_notifies_when_aha_may_mention_everyone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    role = make_role(700, mentionable=False)
+    channel = RoleChannel(discord.Permissions(mention_everyone=True))
+    cog, _, _ = setup(answers={10: "going"}, event=role_event(700, "role"), channel=channel)
+    cast("Any", cog.bot).guilds[11] = make_guild(role, me=Named())
+    use(cog, monkeypatch)
+    with caplog.at_level(logging.INFO):
+        deliver(cog, job("remind"))
+
+    assert "will not notify" not in caplog.text
+    ((content, kwargs),) = channel.sent
+    assert content.endswith("<@&700>")
+    assert [role_id.id for role_id in kwargs["allowed_mentions"].roles] == [700]
+
+
+def test_a_redelivered_reminder_keeps_its_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, job_id=5, message_id=9)
+    store.rsvps[(1, 10)] = Rsvp(10, "going", 0, "")
+    channel = Channel()
+    cog = make(store)
+    cast("Any", cog.bot).channels[22] = channel
+
+    async def stalled(*args: Any, **kwargs: Any) -> bool:
+        return False  # the chain never moves on: the job is delivered again
+
+    monkeypatch.setattr(store, "advance", stalled)
+    use(cog, monkeypatch)
+
+    deliver(cog, job("remind"))  # sent, but the advance did not commit
+    deliver(cog, job("remind"))  # redelivered: Discord drops the repeat
+
+    assert [kwargs["nonce"] for _, kwargs in channel.sent] == ["ev5.0", "ev5.0"]
+
+
+def test_the_role_mention_reserves_room_in_the_first_chunk() -> None:
+    ids = _ids(plain_ids=73, long_ids=0)
+    # 72 mentions of 22 characters are 1584; a 24-character reserve leaves room for 71.
+    assert [len(chunk) for chunk in _mention_chunks(ids, 24)] == [71, 2]
+    assert [len(chunk) for chunk in _mention_chunks(ids)] == [72, 1]
+    # Only the first chunk keeps the reserve; the rest fill to the full room.
+    many = _ids(plain_ids=145, long_ids=0)
+    assert [len(chunk) for chunk in _mention_chunks(many, 24)] == [71, 72, 2]
+    # 64 plain and 8 long mentions are exactly 1600: the last one still fits unreserved.
+    exact = [*_ids(plain_ids=64, long_ids=8), 10**18 + 7]
+    assert [len(chunk) for chunk in _mention_chunks(exact)] == [72, 1]
+
+
+@pytest.mark.parametrize(
+    ("people", "split"),
+    [
+        # 64 plain and 7 long mentions are 1576; the 8th long one would make 1600, which the
+        # reserve of 8 pushes out, and the 19-digit one rides along with it.
+        ([*_ids(plain_ids=64, long_ids=8), 10**18 + 7], [71, 2]),
+        # 68 plain and 4 long mentions are exactly 1592: they fit with the reserve, and only
+        # the 18-digit one spills into the second message.
+        ([*_ids(plain_ids=68, long_ids=4), 10**17 + 99], [72, 1]),
+        # 67 plain and 4 long mentions are 1570; the 5th long one would make 1594, which the
+        # reserve pushes out together with the 18-digit one.
+        ([*_ids(plain_ids=67, long_ids=5), 10**17 + 98], [71, 2]),
+    ],
+)
+def test_the_role_reserve_shapes_the_first_chunk(
+    monkeypatch: pytest.MonkeyPatch, people: list[int], split: list[int]
+) -> None:
+    cog, _, channel = setup(answers=dict.fromkeys(people, "going"), event=role_event(700, "both"))
+    cast("Any", cog.bot).guilds[11] = make_guild(make_role(700))
+    use(cog, monkeypatch)
+
+    deliver(cog, job("remind"))
+
+    assert [len(users) for users in _sent_users(channel)] == split
+
+
+def test_the_reminder_stays_silent_when_there_is_nothing_to_ping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The guard of _remind: a mode that pings a role needs the role, and the attendees mode
+    # never pings one. With nobody to ask, nothing goes out, but the chain still moves on (#201).
+    announced: list[tuple[Any, list[int], int]] = []
+    advanced: list[list[Any]] = []
+
+    async def spy(pinged: Any, people: list[int], job_id: int) -> None:
+        announced.append((pinged, people, job_id))
+
+    for event in (role_event(None, "role"), role_event(700, "attendees")):
+        store = FakeStore()
+        store.events[1] = event
+        cog = make(store)
+        use(cog, monkeypatch)
+        monkeypatch.setattr(cog, "_announce", spy)
+
+        deliver(cog, job("remind"))
+        advanced.append(store.advances)
+
+    assert announced == []
+    assert advanced == [[(1, 5, START, {"stage": "start"}, None)]] * 2
