@@ -1069,6 +1069,8 @@ async def _event(
     zone: str = "UTC",
     guild_limit: int = 25,
     host_limit: int = 10,
+    ping_role_id: int | None = None,
+    ping_mode: str = "attendees",
 ) -> int:
     return await events.create(
         guild_id=guild_id,
@@ -1080,6 +1082,8 @@ async def _event(
         lead_seconds=3600,
         locale="de",
         zone=zone,
+        ping_role_id=ping_role_id,
+        ping_mode=ping_mode,
         run_at=_later(82800),
         payload={"stage": "remind"},
         guild_limit=guild_limit,
@@ -1342,6 +1346,49 @@ async def test_creating_an_event_stores_the_zone_and_starts_at_version_zero(
     event = await events.get(event_id)
     assert event is not None
     assert (event.zone, event.version) == ("Europe/Berlin", 0)
+
+
+async def test_an_event_can_store_a_role_to_ping(store: JobStore) -> None:
+    events = _events(store)
+
+    default_id = await _event(events)
+    default = await events.get(default_id)
+    assert default is not None
+    assert (default.ping_role_id, default.ping_mode) == (None, "attendees")
+
+    pinged_id = await _event(events, ping_role_id=4242, ping_mode="both")
+    pinged = await events.get(pinged_id)
+    assert pinged is not None
+    assert (pinged.ping_role_id, pinged.ping_mode) == (4242, "both")
+
+
+async def test_an_edit_can_change_and_clear_the_role_to_ping(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events, ping_role_id=4242, ping_mode="role")
+    first = await events.get(event_id)
+    assert first is not None
+
+    def changes(ping_role_id: int | None, ping_mode: str) -> EventChanges:
+        return EventChanges(
+            title="Game night",
+            description="Bring snacks",
+            starts_at=first.starts_at,
+            lead_seconds=3600,
+            zone="UTC",
+            ping_role_id=ping_role_id,
+            ping_mode=ping_mode,
+        )
+
+    edited = await events.edit(event_id, first.version, changes(7777, "role"), reschedule=False)
+    assert edited is not None and (edited.ping_role_id, edited.ping_mode) == (7777, "role")
+
+    cleared = await events.edit(
+        event_id, edited.version, changes(None, "attendees"), reschedule=False
+    )
+    assert cleared is not None and (cleared.ping_role_id, cleared.ping_mode) == (None, "attendees")
+    reread = await events.get(event_id)
+    assert reread is not None
+    assert (reread.ping_role_id, reread.ping_mode) == (None, "attendees")
 
 
 async def test_editing_an_event_bumps_its_version_and_a_stale_edit_is_refused(

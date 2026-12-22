@@ -89,6 +89,8 @@ class FakeStore:
                 starts_at=kwargs["starts_at"],
                 locale=kwargs["locale"],
                 zone=kwargs["zone"],
+                ping_role_id=kwargs.get("ping_role_id"),
+                ping_mode=kwargs.get("ping_mode", "attendees"),
             )
         return event_id
 
@@ -184,6 +186,8 @@ class FakeStore:
             starts_at=changes.starts_at,
             lead_seconds=changes.lead_seconds,
             zone=changes.zone,
+            ping_role_id=changes.ping_role_id,
+            ping_mode=changes.ping_mode,
             version=event.version + 1,
             job_id=job_id,
         )
@@ -205,11 +209,60 @@ def make_event(**changes: Any) -> Event:
         "status": "open",
         "locale": "en-US",
         "zone": None,
+        "ping_role_id": None,
+        "ping_mode": "attendees",
         "version": 0,
         "job_id": 5,
     }
     values.update(changes)
     return Event(**values)
+
+
+def make_role(
+    role_id: int = 700,
+    name: str = "Veterans",
+    *,
+    managed: bool = False,
+    mentionable: bool = True,
+) -> Any:
+    """A stand-in for a server role (#201); ``mentionable`` drives the ping rule."""
+    return Named(
+        id=role_id,
+        name=name,
+        managed=managed,
+        mentionable=mentionable,
+        mention=f"<@&{role_id}>",
+        guild=Named(id=11),
+    )
+
+
+def make_guild(*roles: Any, everyone: Any | None = None, me: Any | None = None) -> Any:
+    """A stand-in for the event's server: ``get_role`` looks a role up by id."""
+    everyone = everyone if everyone is not None else make_role(101, "@everyone", mentionable=False)
+    guild: Any = Named(id=11, shard_id=2, roles=[*roles, everyone], default_role=everyone, me=me)
+    guild.get_role = lambda role_id: next((r for r in guild.roles if r.id == role_id), None)
+    return guild
+
+
+class RoleChannel(discord.abc.GuildChannel, discord.abc.Messageable):
+    """A channel that passes the ``isinstance`` checks of #201, records sends and reports its
+    permissions to the bot (#201 checks ``permissions_for``).
+    """
+
+    def __init__(self, allowed: discord.Permissions | None = None) -> None:
+        self.allowed = allowed if allowed is not None else discord.Permissions.none()
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def _get_channel(self) -> Any:  # pragma: no cover - not used
+        return self
+
+    async def send(self, content: str | None = None, **kwargs: Any) -> Any:
+        self.sent.append((cast("str", content), kwargs))
+        return Named(id=1)
+
+    def permissions_for(self, member: Any) -> discord.Permissions:
+        assert member is not None  # #201 asks for the bot's member, never for nobody
+        return self.allowed
 
 
 def replace_event(event: Event, **changes: Any) -> Event:
@@ -230,6 +283,10 @@ class EventInteraction(StubInteraction):
         self.modals: list[Any] = []
         self.fail_send = False
         cast("Any", self.user).guild_permissions = discord.Permissions.none()
+        # What #201's role checks read off the interaction: the invoker's permissions in the
+        # channel, and the channel itself (for the bot's permissions).
+        self.permissions = discord.Permissions.none()
+        self.channel: Any = RoleChannel()
         self.client = Named(shard_count=1, get_cog=lambda name: cog if name == "Events" else None)
         outer = self
         plain_send = self.response.send_message
@@ -270,9 +327,11 @@ def make(store: FakeStore | None = None, *, bot_db: bool = True) -> Events:
     bot: Any = Named(
         db=Named() if bot_db else None,
         channels={},
+        guilds={},
         fetch_error=None,
     )
     bot.get_channel = lambda channel_id: bot.channels.get(channel_id)
+    bot.get_guild = lambda guild_id: bot.guilds.get(guild_id)
 
     async def fetch_channel(channel_id: int) -> Any:
         if bot.fetch_error is not None:
@@ -339,6 +398,8 @@ def test_the_fake_store_has_the_real_signatures() -> None:
         "lead_seconds",
         "locale",
         "zone",
+        "ping_role_id",
+        "ping_mode",
         "run_at",
         "payload",
         "guild_limit",
@@ -744,12 +805,14 @@ def submit_create(
     zone: str = "UTC",
     description: str = "Bring snacks",
     lead: timedelta = DEFAULT_LEAD,
+    role_id: int | None = None,
+    ping_mode: str = "attendees",
     interaction: EventInteraction | None = None,
 ) -> EventInteraction:
     interaction = interaction or EventInteraction(cog, user_id=33)
 
     async def go() -> None:
-        modal = CreateModal(lead)
+        modal = CreateModal(lead, role_id=role_id, ping_mode=ping_mode)
         modal.name_input._value = title
         modal.when_input._value = when
         modal.zone_input._value = zone
@@ -1188,12 +1251,13 @@ def submit_edit(
     zone: str | None = "",
     description: str | None = "Bring snacks",
     lead: str = "1h",
+    role: str = "keep",
     interaction: EventInteraction | None = None,
 ) -> EventInteraction:
     interaction = interaction or EventInteraction(cog, user_id=33)
 
     async def go() -> None:
-        modal = EditModal(make_event(id=event_id, version=version))
+        modal = EditModal(make_event(id=event_id, version=version), role=role)
         modal.name_input._value = title
         modal.when_input._value = when
         modal.zone_input._value = zone
@@ -1799,3 +1863,513 @@ def test_utcnow_is_the_current_time_in_utc() -> None:
 
     assert now.tzinfo is not None and now.utcoffset() == timedelta(0)
     assert abs((datetime.now(UTC) - now).total_seconds()) < 5
+
+
+# ----------------------------------------------------------------------------- role pings (#201)
+
+
+def role_event_ctx(*roles: Any, **guild_kwargs: Any) -> StubContext:
+    """A slash ``/event`` context whose interaction sees the server's ``roles`` (#201)."""
+    ctx = slash()
+    cast("EventInteraction", ctx.interaction).guild = make_guild(*roles, **guild_kwargs)
+    return ctx
+
+
+def role_edit_ctx(*roles: Any, **guild_kwargs: Any) -> StubContext:
+    """A slash ``/editevent`` context whose server carries ``roles`` (#201)."""
+    ctx = edit_ctx()
+    ctx.guild = make_guild(*roles, **guild_kwargs)
+    cast("EventInteraction", ctx.interaction).guild = ctx.guild
+    return ctx
+
+
+def role_interaction(cog: Events | None, *roles: Any, **guild_kwargs: Any) -> EventInteraction:
+    """An interaction whose server carries ``roles``; the invoker has no permissions (#201)."""
+    interaction = EventInteraction(cog, user_id=33)
+    interaction.guild = make_guild(*roles, **guild_kwargs)
+    return interaction
+
+
+def test_a_mentionable_role_travels_into_the_create_modal() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(700))
+
+    command(cog, "event", ctx, "1h", make_role(700))
+
+    (modal,) = ctx.interaction.modals
+    assert isinstance(modal, CreateModal)
+    assert (modal.role_id, modal.ping_mode) == (700, "attendees")
+    assert ctx.replies == []
+
+
+def test_the_ping_choice_travels_into_the_create_modal() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(700))
+
+    command(cog, "event", ctx, "1h", make_role(700), "both")
+
+    (modal,) = ctx.interaction.modals
+    assert (modal.role_id, modal.ping_mode) == (700, "both")
+
+
+def test_the_create_modal_defaults_to_no_role() -> None:
+    modal = CreateModal(DEFAULT_LEAD, "de")
+    assert (modal.role_id, modal.ping_mode) == (None, "attendees")
+
+
+def test_an_unknown_ping_choice_is_refused() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx()
+
+    command(cog, "event", ctx, "1h", None, "everyone")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "The `ping` choice must be `attendees`, `role` or `both`."
+
+
+def test_the_command_refuses_everyone() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx()
+
+    command(cog, "event", ctx, "1h", make_role(101, "@everyone", mentionable=False), "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "@everyone cannot be pinged for an event."
+
+
+def test_the_command_refuses_managed_roles() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(801, "Bot", managed=True))
+
+    command(cog, "event", ctx, "1h", make_role(801, "Bot", managed=True), "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "Managed roles cannot be pinged for an event."
+
+
+def test_the_command_refuses_a_role_from_another_server() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx()
+    foreign = make_role(700)
+    foreign.guild = Named(id=99)
+
+    command(cog, "event", ctx, "1h", foreign, "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "That role is not in this server."
+
+
+def test_a_quiet_role_needs_the_invokers_permission() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(802, "Quiet", mentionable=False))
+
+    command(cog, "event", ctx, "1h", make_role(802, "Quiet", mentionable=False), "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "<@&802> is not mentionable, and you cannot mention it here either."
+
+
+def test_a_quiet_role_the_invoker_may_ping_still_needs_the_bots_permission() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(802, "Quiet", mentionable=False), me=Named())
+    quiet = make_role(802, "Quiet", mentionable=False)
+    invoker = cast("EventInteraction", ctx.interaction)
+    invoker.permissions = discord.Permissions(mention_everyone=True)
+
+    command(cog, "event", ctx, "1h", quiet, "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == (
+        "Aha may not Mention Everyone in this channel, so <@&802> would not notify: "
+        "make the role mentionable or grant Aha Mention Everyone here."
+    )
+
+
+def test_a_quiet_role_with_the_bots_permission_is_allowed() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(802, "Quiet", mentionable=False), me=Named())
+    quiet = make_role(802, "Quiet", mentionable=False)
+    invoker = cast("EventInteraction", ctx.interaction)
+    invoker.permissions = discord.Permissions(mention_everyone=True)
+    invoker.channel = RoleChannel(discord.Permissions(mention_everyone=True))
+
+    command(cog, "event", ctx, "1h", quiet, "role")
+
+    (modal,) = ctx.interaction.modals
+    assert (modal.role_id, modal.ping_mode) == (802, "role")
+
+
+def test_a_quiet_role_in_a_plain_channel_is_refused_without_asking_permissions() -> None:
+    cog = make(FakeStore())
+    ctx = role_event_ctx(make_role(802, "Quiet", mentionable=False), me=Named())
+    invoker = cast("EventInteraction", ctx.interaction)
+    invoker.permissions = discord.Permissions(mention_everyone=True)
+    invoker.channel = Named(id=22)  # a channel type #201 does not know: refused without asking
+
+    command(cog, "event", ctx, "1h", make_role(802, "Quiet", mentionable=False), "role")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == (
+        "Aha may not Mention Everyone in this channel, so <@&802> would not notify: "
+        "make the role mentionable or grant Aha Mention Everyone here."
+    )
+
+
+def test_the_card_shows_whom_it_pings() -> None:
+    summary = Summary([], [], [])
+
+    card = render(make_event(ping_role_id=700, ping_mode="role"), summary)
+    assert fields_of(card)["Pings"] == "<@&700>"
+    (pings,) = [field for field in card.fields if field.name == "Pings"]
+    assert pings.inline is True  # side by side with the host, not alone on its line
+
+    card = render(make_event(ping_role_id=700, ping_mode="both"), summary)
+    assert fields_of(card)["Pings"] == "<@&700> + people who answered"
+
+    card = render(make_event(ping_role_id=700, ping_mode="both"), summary, "de")
+    assert fields_of(card)["Pingt"] == "<@&700> + die Angemeldeten"
+
+    assert "Pings" not in fields_of(render(make_event(ping_mode="role"), summary))
+    assert "Pings" not in fields_of(
+        render(make_event(ping_role_id=700, ping_mode="attendees"), summary)
+    )
+
+
+def test_the_card_lists_pings_after_the_host() -> None:
+    card = render(make_event(ping_role_id=700, ping_mode="role"), Summary([], [], []))
+
+    assert [field.name for field in card.fields][:3] == ["When", "Host", "Pings"]
+
+
+def test_creating_with_a_role_pings_it_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+
+    submit_create(cog, role_id=700, ping_mode="role", interaction=interaction)
+
+    (created,) = store.created
+    assert (created["ping_role_id"], created["ping_mode"]) == (700, "role")
+    kind, content, kwargs = interaction.sent[0]
+    assert kind == "response" and content == "<@&700>"
+    allowed = kwargs["allowed_mentions"]
+    assert allowed.everyone is False and allowed.users is False
+    assert [role.id for role in allowed.roles] == [700]
+    assert kwargs["embed"].title == "Game night"
+    assert [item.custom_id for item in kwargs["view"].children] == [
+        "aha:rsvp:going:1",
+        "aha:rsvp:maybe:1",
+        "aha:rsvp:no:1",
+    ]
+    assert (store.events[1].ping_role_id, store.events[1].ping_mode) == (700, "role")
+
+
+def test_creating_with_both_pings_the_role_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+
+    submit_create(cog, role_id=700, ping_mode="both", interaction=interaction)
+
+    ((_, content, kwargs),) = interaction.sent
+    assert content == "<@&700>"
+    assert [role.id for role in kwargs["allowed_mentions"].roles] == [700]
+    assert store.events[1].ping_mode == "both"
+
+
+def test_attendees_mode_keeps_the_role_without_pinging_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+
+    submit_create(cog, role_id=700, interaction=interaction)
+
+    assert (store.created[0]["ping_role_id"], store.created[0]["ping_mode"]) == (700, "attendees")
+    _, _, kwargs = interaction.sent[0]
+    assert_no_pings(kwargs["allowed_mentions"])
+
+
+def test_a_mode_that_pings_a_role_without_one_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog)
+
+    submit_create(cog, ping_mode="role", interaction=interaction)
+
+    assert (store.created[0]["ping_role_id"], store.created[0]["ping_mode"]) == (None, "attendees")
+    _, _, kwargs = interaction.sent[0]
+    assert_no_pings(kwargs["allowed_mentions"])
+
+
+def test_an_unknown_ping_mode_falls_back_to_attendees(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+
+    submit_create(cog, role_id=700, ping_mode="everyone", interaction=interaction)
+
+    assert store.created[0]["ping_mode"] == "attendees"
+    assert store.events[1].ping_role_id == 700  # the role itself stands
+
+
+def test_a_role_that_vanished_before_submit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+
+    submit_create(cog, role_id=999, ping_mode="role", interaction=interaction)
+
+    assert store.created == [] and store.events == {}
+    assert body(interaction) == "That role is not in this server."
+    assert interaction.sent[0][2]["ephemeral"] is True
+
+
+def test_a_stale_modal_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    role = make_role(700)
+    interaction = role_interaction(cog, role)
+    role.mentionable = False  # turned quiet while the form was open
+
+    submit_create(cog, role_id=700, ping_mode="role", interaction=interaction)
+
+    assert store.created == []
+    assert body(interaction) == "<@&700> is not mentionable, and you cannot mention it here either."
+    assert interaction.sent[0][2]["ephemeral"] is True
+
+
+def test_creating_with_a_role_but_no_cached_server_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700))
+    interaction.guild = None  # the cache lost the server; the id still says server 11
+
+    submit_create(cog, role_id=700, ping_mode="role", interaction=interaction)
+
+    assert store.created == []
+    assert body(interaction) == "That role is not in this server."
+
+
+def test_a_create_refusal_is_written_in_the_invokers_language(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog)
+    interaction.locale = discord.Locale.german
+
+    submit_create(cog, role_id=999, ping_mode="role", interaction=interaction)
+
+    assert store.created == []
+    assert body(interaction) == "Diese Rolle gibt es in diesem Server nicht."
+
+
+def test_editevent_carries_the_role_change_into_the_form() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1)
+    cog = make(store)
+
+    for typed, carried in (("700", "700"), ("keep", "keep"), ("", "keep"), ("clear", "clear")):
+        ctx = role_edit_ctx(make_role(700))
+
+        command(cog, "editevent", ctx, "1", typed)
+
+        (modal,) = ctx.interaction.modals
+        assert isinstance(modal, EditModal) and modal.role == carried
+
+
+@pytest.mark.parametrize(
+    ("typed", "refusal"),
+    [
+        ("999", "That role is not in this server."),
+        ("Veterans", "That role is not in this server."),
+        ("1" * 20, "That role is not in this server."),
+        ("801", "Managed roles cannot be pinged for an event."),
+        ("101", "@everyone cannot be pinged for an event."),
+        ("802", "<@&802> is not mentionable, and you cannot mention it here either."),
+    ],
+)
+def test_editevent_refuses_a_role_it_cannot_ping(typed: str, refusal: str) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1)
+    cog = make(store)
+    ctx = role_edit_ctx(
+        make_role(700),
+        make_role(801, "Bot", managed=True),
+        make_role(802, "Quiet", mentionable=False),
+    )
+
+    command(cog, "editevent", ctx, "1", typed)
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == refusal
+
+
+def test_editevent_needs_the_bots_permission_for_a_quiet_role() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1)
+    cog = make(store)
+    ctx = role_edit_ctx(make_role(802, "Quiet", mentionable=False), me=Named())
+    invoker = cast("EventInteraction", ctx.interaction)
+    invoker.permissions = discord.Permissions(mention_everyone=True)
+
+    command(cog, "editevent", ctx, "1", "802")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == (
+        "Aha may not Mention Everyone in this channel, so <@&802> would not notify: "
+        "make the role mentionable or grant Aha Mention Everyone here."
+    )
+
+
+def test_an_edit_can_change_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, ping_role_id=700, ping_mode="both")
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(800))
+
+    submit_edit(cog, role="800", interaction=interaction)
+
+    (_, _, changes, reschedule) = store.edits[0]
+    assert (changes.ping_role_id, changes.ping_mode) == (800, "both")  # the mode stands
+    assert reschedule is False
+    assert (store.events[1].ping_role_id, store.events[1].ping_mode) == (800, "both")
+
+
+def test_an_edit_can_clear_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, ping_role_id=700, ping_mode="both")
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog)
+
+    submit_edit(cog, role="clear", interaction=interaction)
+
+    changes = store.edits[0][2]
+    assert (changes.ping_role_id, changes.ping_mode) == (None, "attendees")
+
+
+def test_an_edit_keeps_the_role_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, ping_role_id=700, ping_mode="role")
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(800))
+
+    submit_edit(cog, interaction=interaction)
+
+    changes = store.edits[0][2]
+    assert (changes.ping_role_id, changes.ping_mode) == (700, "role")
+
+
+@pytest.mark.parametrize(
+    ("typed", "refusal"),
+    [
+        ("999", "That role is not in this server."),
+        ("abc", "That role is not in this server."),
+        ("801", "Managed roles cannot be pinged for an event."),
+        ("802", "<@&802> is not mentionable, and you cannot mention it here either."),
+    ],
+)
+def test_an_edit_refuses_a_role_it_cannot_ping(
+    typed: str, refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, ping_role_id=700, ping_mode="role")
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(
+        cog,
+        make_role(700),
+        make_role(801, "Bot", managed=True),
+        make_role(802, "Quiet", mentionable=False),
+    )
+
+    submit_edit(cog, role=typed, interaction=interaction)
+
+    assert store.edits == []
+    assert body(interaction) == refusal
+    assert interaction.sent[0][2]["ephemeral"] is True
+
+
+@pytest.mark.parametrize(
+    ("typed", "refusal"),
+    [
+        ("999", "Diese Rolle gibt es in diesem Server nicht."),
+        ("801", "Verwaltete Rollen können für ein Event nicht gepingt werden."),
+    ],
+)
+def test_an_edit_refusal_is_written_in_the_events_language(
+    typed: str, refusal: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, ping_role_id=700, ping_mode="role")
+    cog = make(store)
+    use(cog, monkeypatch)
+    interaction = role_interaction(cog, make_role(700), make_role(801, "Bot", managed=True))
+    interaction.locale = discord.Locale.german
+
+    submit_edit(cog, role=typed, interaction=interaction)
+
+    assert store.edits == []
+    assert body(interaction) == refusal
+
+
+def test_the_role_picker_offers_keep_clear_and_the_servers_roles() -> None:
+    cog = make(FakeStore())
+    interaction = EventInteraction(cog)
+    interaction.guild = make_guild(make_role(700), make_role(801, "Bot", managed=True))
+
+    choices = run(cast("Any", cog).edit_role_autocomplete(as_interaction(interaction), ""))
+
+    assert [(c.name, c.value) for c in choices] == [
+        ("Keep the current role", "keep"),
+        ("Clear the role", "clear"),
+        ("Veterans", "700"),
+    ]
+
+
+def test_the_role_picker_filters_by_name() -> None:
+    cog = make(FakeStore())
+    interaction = EventInteraction(cog)
+    interaction.guild = make_guild(make_role(700, "Veterans"), make_role(701, "Mods"))
+
+    picker = cast("Any", cog).edit_role_autocomplete
+    vetted = run(picker(as_interaction(interaction), "vet"))
+    assert [c.value for c in vetted] == ["700"]
+    assert [c.value for c in run(picker(as_interaction(interaction), "clear"))] == ["clear"]
+
+
+def test_the_role_picker_stays_within_discords_limit() -> None:
+    cog = make(FakeStore())
+    interaction = EventInteraction(cog)
+    interaction.guild = make_guild(*[make_role(700 + n, f"Role{n}") for n in range(30)])
+
+    choices = run(cast("Any", cog).edit_role_autocomplete(as_interaction(interaction), "role"))
+
+    assert len(choices) == 25
+    assert [c.value for c in choices[:2]] == ["keep", "clear"]
+
+
+def test_the_role_picker_is_empty_outside_a_server() -> None:
+    cog = make(FakeStore())
+    interaction = EventInteraction(cog)
+    interaction.guild = None
+
+    assert run(cast("Any", cog).edit_role_autocomplete(as_interaction(interaction), "")) == []

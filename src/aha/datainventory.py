@@ -101,7 +101,8 @@ INVENTORY: dict[str, TableData] = {
             "deleted, a cancelled event is deleted the same way; deleted at once by /forgetme "
             "(the events you host), and a server's events are deleted when the bot has been out "
             "of that server for 30 days; only the title, description, time, the timezone you "
-            "typed, channel and who hosts it are kept"
+            "typed, channel, who hosts it and the id of the role to ping (server data, never a "
+            "person) are kept"
         ),
         purpose="to let people sign up for an event and remind those who did",
         policy="until-event+7d",

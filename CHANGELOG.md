@@ -12,6 +12,13 @@ for how a release is cut.
   values. Two people editing at the same moment cannot overwrite each other (the loser is told the
   event changed meanwhile), and when the start or the lead moves the reminder chain is re-staged and
   the channel gets one notice mentioning those who answered Going or Maybe. Migration 0014.
+- Role pings for events (#201): `/event` takes a `role:` picker and a `ping:` choice (`attendees`,
+  `role` or `both`) — with a role and `role` or `both`, the card is posted with the role mention so
+  its members are notified, and the reminder pings the role in its first message (and the people who
+  answered with `both`). The card shows "Pings: @Role"; `/editevent`'s `role:` parameter changes or
+  clears the role (clearing resets the mode to `attendees`). A role that is `@everyone`, managed, or
+  not mentionable without the permission is refused with an explanation, and a non-mentionable role
+  needs Mention Everyone for Aha to notify it. Migration 0015.
 
 ### Fixed
 - Event reads are forward-compatible: the card summary on an older revision skips an answer a

@@ -4,15 +4,17 @@
 ``/event`` opens a modal (title, date and time, timezone, description) and posts an event card in
 the channel with three buttons: Going, Maybe and Can't go. Going opens a second small modal for the
 number of guests and a note; the other two answer at once. Every answer re-renders the card from the
-database, so what people see is always the stored state.
+database, so what people see is always the stored state. With a role (#201) the card and the
+reminder also ping that role's members.
 
 Nothing about an event lives in memory. A button's ``custom_id`` carries only the answer and the
 event id (``aha:rsvp:<answer>:<event id>``), registered as a dynamic item, so a click that lands on
 another pod or after a restart works (docs/components.md, rule 1). A modal is the one exception
 (rule 5): it is in memory for as long as it takes someone to fill it in. The create modal carries
-only the lead time, the Going modal only the event id, and the edit modal the event id with the
-version it was prefilled from (#200 — its prefill read is the documented exception); ``on_submit``
-reads everything else from the database again, so a stale modal can at worst be refused.
+the lead time plus the small role fields the command resolved (#201), the Going modal only the
+event id, and the edit modal the event id, the version it was prefilled from and the role change
+(#200 — its prefill read is the documented exception); ``on_submit`` reads everything else from the
+database again, so a stale modal can at worst be refused.
 
 The reminder, start and purge steps run as scheduled jobs: see :func:`setup` and
 :mod:`aha.eventstore`.
@@ -114,6 +116,14 @@ _PREFILL_SECONDS = 1.5
 
 ANSWERS = ("going", "maybe", "no")
 
+#: The ``ping`` choice of /event, and the modes whose reminder pings the role (#201).
+PING_MODES = ("attendees", "role", "both")
+PING_ROLES = ("role", "both")
+
+#: /editevent's ``role`` parameter: leave the stored role alone, or clear it (#201).
+_ROLE_KEEP = "keep"
+_ROLE_CLEAR = "clear"
+
 
 def utcnow() -> datetime:
     """Return the current time in UTC (a seam for tests)."""
@@ -144,7 +154,15 @@ def _changed_fields(old: Event, updated: Event) -> list[str]:
     """The names of the fields an edit changed (never their values: the audit trail names)."""
     return [
         name
-        for name in ("title", "description", "starts_at", "lead_seconds", "zone")
+        for name in (
+            "title",
+            "description",
+            "starts_at",
+            "lead_seconds",
+            "zone",
+            "ping_role_id",
+            "ping_mode",
+        )
         if getattr(old, name) != getattr(updated, name)
     ]
 
@@ -189,9 +207,17 @@ def render(event: Event, summary: Summary, locale: str = DEFAULT_LOCALE) -> disc
     description = plain(clip(event.description, DESCRIPTION_LIMIT))
     if notice:
         description = f"**{notice}**\n\n{description}".strip()
-    fields = [
+    fields: list[tuple[str, str, bool]] = [
         (t("events.card_when", locale), f"<t:{unix}:F> (<t:{unix}:R>)", False),
         (t("events.card_host", locale), f"<@{event.host_id}>", True),
+    ]
+    if event.ping_mode in PING_ROLES and event.ping_role_id is not None:
+        # The card shows whom it pings (#201); a mention inside an embed never notifies.
+        who = f"<@&{event.ping_role_id}>"
+        if event.ping_mode == "both":
+            who = f"{who} + {t('events.card_pings_people', locale)}"
+        fields.append((t("events.card_pings", locale), who, True))
+    fields += [
         (
             t("events.card_going", locale, count=summary.headcount),
             _people(summary.going, locale),
@@ -290,18 +316,54 @@ def _field(label: str, **options: Any) -> tuple[discord.ui.Label[Any], discord.u
     return discord.ui.Label(text=label, component=box), box
 
 
-def _mention_chunks(people: list[int]) -> list[list[int]]:
-    """Split mentions into messages that fit the reminder's mention room."""
+def _mention_chunks(people: list[int], first_reserve: int = 0) -> list[list[int]]:
+    """Split mentions into messages that fit the reminder's mention room.
+
+    ``first_reserve`` keeps that many characters of the first message free for what travels with
+    the mentions there: the role mention of #201.
+    """
     chunks: list[list[int]] = [[]]
     used = 0
     for user_id in people:
         mention_length = len(f"<@{user_id}>") + 1
-        if chunks[-1] and used + mention_length > _MENTION_ROOM:
+        room = _MENTION_ROOM - (first_reserve if len(chunks) == 1 else 0)
+        if chunks[-1] and used + mention_length > room:
             chunks.append([])
             used = 0
         chunks[-1].append(user_id)
         used += mention_length
     return chunks
+
+
+def _role_refusal(interaction: discord.Interaction[Any], role: discord.Role | None) -> str | None:
+    """The i18n key for why ``role`` cannot be pinged for an event, or ``None`` when it can (#201).
+
+    A host must not be able to use the bot to ping a role they could not ping themselves (Manage
+    Events does not imply Mention Everyone): the role must be from this server, not ``@everyone``,
+    not managed, and either mentionable or mentionable by the invoker -- who then needs Mention
+    Everyone. When the role is not mentionable, Aha needs Mention Everyone too, since the bot is
+    the one sending.
+    """
+    guild = interaction.guild
+    if role is None or guild is None or role.guild.id != guild.id:
+        return "events.role_missing"
+    if role.id == guild.default_role.id:
+        return "events.role_everyone"
+    if role.managed:
+        return "events.role_managed"
+    if role.mentionable:
+        return None
+    if not interaction.permissions.mention_everyone:
+        return "events.role_not_mentionable"
+    channel = interaction.channel
+    me = guild.me
+    if (
+        me is None
+        or not isinstance(channel, (discord.abc.GuildChannel, discord.Thread))
+        or not channel.permissions_for(me).mention_everyone
+    ):
+        return "events.role_need_permission"
+    return None
 
 
 async def _editable_choices(
@@ -371,12 +433,22 @@ class GoingModal(discord.ui.Modal):
 
 
 class CreateModal(discord.ui.Modal):
-    """The form behind ``/event``: title, date and time, timezone and description."""
+    """The form behind ``/event``: title, date and time, timezone and description (#201)."""
 
-    def __init__(self, lead: timedelta, locale: str = DEFAULT_LOCALE) -> None:
+    def __init__(
+        self,
+        lead: timedelta,
+        locale: str = DEFAULT_LOCALE,
+        *,
+        role_id: int | None = None,
+        ping_mode: str = "attendees",
+    ) -> None:
         super().__init__(title=t("events.create_title", locale), timeout=600)
-        # In memory on purpose (docs/components.md, rule 5): it holds only the lead time.
+        # In memory on purpose (docs/components.md, rule 5): the lead time, and the small role
+        # fields the command already validated -- an id and a mode, nothing else.
         self.lead = lead
+        self.role_id = role_id
+        self.ping_mode = ping_mode
         rows = [
             _field(t("events.field_title", locale), max_length=TITLE_LIMIT),
             _field(
@@ -414,6 +486,8 @@ class CreateModal(discord.ui.Modal):
             zone=self.zone_input.value or "",
             description=self.description_input.value or "",
             lead=self.lead,
+            role_id=self.role_id,
+            ping_mode=self.ping_mode,
         )
         await _guard(interaction, "Creating an event", form)
 
@@ -422,14 +496,19 @@ class EditModal(discord.ui.Modal):
     """The form behind ``/editevent``, prefilled with what the event stores today (#200).
 
     The prefill read happened before ``send_modal`` under ``asyncio.timeout`` (the documented
-    exception in docs/components.md, Modals), so the modal carries only the event id and the
-    version it was prefilled from, and ``on_submit`` re-reads and re-validates everything.
+    exception in docs/components.md, Modals), so the modal carries only the event id, the version
+    it was prefilled from and the role change the command resolved (#201), and ``on_submit``
+    re-reads and re-validates everything. The form has no role row: Discord allows five rows and
+    the form fills them all, so the small value travels with the modal instead.
     """
 
-    def __init__(self, event: Event, locale: str = DEFAULT_LOCALE) -> None:
+    def __init__(
+        self, event: Event, locale: str = DEFAULT_LOCALE, *, role: str = _ROLE_KEEP
+    ) -> None:
         super().__init__(title=t("events.edit_title", locale), timeout=600)
         self.event_id = event.id
         self.version = event.version
+        self.role = role
         rows = [
             _field(
                 t("events.field_title", locale),
@@ -486,6 +565,7 @@ class EditModal(discord.ui.Modal):
             zone=self.zone_input.value or "",
             description=self.description_input.value or "",
             lead=self.lead_input.value,
+            role=self.role,
         )
         await _guard(interaction, "Editing an event", form)
 
@@ -512,13 +592,30 @@ class Events(commands.Cog):
         description="Create an event people can sign up for.",
         extras={"category": "Info"},
     )
-    @app_commands.describe(lead="How long before the start to remind people, like 30m or 1d.")
+    @app_commands.describe(
+        lead="How long before the start to remind people, like 30m or 1d.",
+        role="Ping a role when the event is posted and reminded.",
+        ping="Who the reminder pings: the people who answered, the role, or both.",
+    )
+    @app_commands.choices(
+        ping=[
+            app_commands.Choice(name="Attendees", value="attendees"),
+            app_commands.Choice(name="Role", value="role"),
+            app_commands.Choice(name="Role and attendees", value="both"),
+        ]
+    )
     @app_commands.default_permissions(manage_events=True)
     @app_commands.checks.has_permissions(manage_events=True)
     @commands.guild_only()
     @commands.has_permissions(manage_events=True)
     @commands.cooldown(1, 30, commands.BucketType.user)
-    async def event(self, ctx: commands.Context[commands.Bot], lead: str = "1h") -> None:
+    async def event(
+        self,
+        ctx: commands.Context[commands.Bot],
+        lead: str = "1h",
+        role: discord.Role | None = None,
+        ping: str = "attendees",
+    ) -> None:
         """Open the create form (a modal, so only a slash command can show it)."""
         locale = locale_of(ctx)
         if await self._require_store(ctx) is None:
@@ -534,7 +631,22 @@ class Events(commands.Cog):
             message = t("events.lead_invalid", locale, limit="7d")
             await reply(ctx, embed=embeds.error(message), ephemeral=True)
             return
-        await ctx.interaction.response.send_modal(CreateModal(delay, locale))
+        if ping not in PING_MODES:
+            await reply(ctx, embed=embeds.error(t("events.ping_invalid", locale)), ephemeral=True)
+            return
+        if role is not None:
+            refusal = _role_refusal(ctx.interaction, role)
+            if refusal is not None:
+                await reply(
+                    ctx,
+                    embed=embeds.error(t(refusal, locale, role=role.mention)),
+                    ephemeral=True,
+                )
+                return
+        role_id = role.id if role is not None else None
+        await ctx.interaction.response.send_modal(
+            CreateModal(delay, locale, role_id=role_id, ping_mode=ping)
+        )
 
     async def create(
         self,
@@ -545,6 +657,8 @@ class Events(commands.Cog):
         zone: str,
         description: str,
         lead: timedelta,
+        role_id: int | None = None,
+        ping_mode: str = "attendees",
     ) -> None:
         """Create the event from the submitted form and post its card in this channel."""
         locale = locale_of(interaction)
@@ -566,6 +680,22 @@ class Events(commands.Cog):
                 interaction, embed=embeds.error(t("events.title_empty", locale)), ephemeral=True
             )
             return
+        # The role is re-validated here, not only in the command: the modal can sit for minutes
+        # (docs/components.md, rule 5 -- a stale modal is at worst refused).
+        if ping_mode not in PING_MODES:
+            ping_mode = "attendees"
+        role = None
+        if role_id is not None:
+            guild = interaction.guild
+            role = guild.get_role(role_id) if guild is not None else None
+            refusal = _role_refusal(interaction, role)
+            if refusal is not None:
+                message = t(refusal, locale, role=role.mention if role is not None else "")
+                await respond(interaction, embed=embeds.error(message), ephemeral=True)
+                return
+        if role is None:
+            ping_mode = "attendees"  # a mode that pings a role needs the role (#201)
+        ping_role_id = role.id if role is not None else None
         remind_at = starts_at - lead
         stage, run_at = (
             ("remind", remind_at)
@@ -586,6 +716,8 @@ class Events(commands.Cog):
                 lead_seconds=int(lead.total_seconds()),
                 locale=locale,
                 zone=tz.key,
+                ping_role_id=ping_role_id,
+                ping_mode=ping_mode,
                 run_at=run_at,
                 payload={"stage": stage},
                 guild_limit=MAX_OPEN_GUILD,
@@ -603,11 +735,23 @@ class Events(commands.Cog):
             )
             return
         try:
-            await respond(
-                interaction,
-                embed=render(event, Summary([], [], []), locale),
-                view=rsvp_view(event_id, locale),
-            )
+            embed = render(event, Summary([], [], []), locale)
+            view = rsvp_view(event_id, locale)
+            if ping_role_id is not None and ping_mode in PING_ROLES:
+                # The one deliberate ping of the flow: the card notifies the role's members
+                # (#201). ``respond`` forces ``AllowedMentions.none()``, so this goes out directly.
+                await interaction.response.send_message(
+                    f"<@&{ping_role_id}>",
+                    embed=embed,
+                    view=view,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False,
+                        users=False,
+                        roles=[discord.Object(id=ping_role_id)],
+                    ),
+                )
+            else:
+                await respond(interaction, embed=embed, view=view)
             card = await interaction.original_response()
         except discord.HTTPException:
             log.warning("Could not post the card of event %s; cancelling it", event_id)
@@ -803,10 +947,15 @@ class Events(commands.Cog):
         description="Edit one of your events.",
         extras={"category": "Info"},
     )
-    @app_commands.describe(event="The event to edit.")
+    @app_commands.describe(
+        event="The event to edit.",
+        role="The role to ping: leave it to keep, or pick to change or clear it.",
+    )
     @commands.guild_only()
     @commands.cooldown(1, 5, commands.BucketType.user)
-    async def editevent(self, ctx: commands.Context[commands.Bot], event: str) -> None:
+    async def editevent(
+        self, ctx: commands.Context[commands.Bot], event: str, role: str = ""
+    ) -> None:
         """Open the edit form, prefilled with the event's stored values (#200)."""
         store = await self._require_store(ctx)
         if store is None or ctx.guild is None:
@@ -839,7 +988,31 @@ class Events(commands.Cog):
         if found.status != "open":
             await reply(ctx, embed=embeds.error(t("events.edit_closed", locale)), ephemeral=True)
             return
-        await ctx.interaction.response.send_modal(EditModal(found, locale))
+        # The role parameter (#201): "keep" (or empty), "clear", or an id the command resolves
+        # and validates here -- the modal carries the small value and ``apply_edit`` re-checks it.
+        wanted_role = role.strip()
+        if wanted_role not in ("", _ROLE_KEEP, _ROLE_CLEAR):
+            valid = (
+                wanted_role.isascii() and wanted_role.isdigit() and len(wanted_role) <= _ID_DIGITS
+            )
+            found_role = ctx.guild.get_role(int(wanted_role)) if valid else None
+            if found_role is None:
+                await reply(
+                    ctx, embed=embeds.error(t("events.role_missing", locale)), ephemeral=True
+                )
+                return
+            refusal = _role_refusal(ctx.interaction, found_role)
+            if refusal is not None:
+                await reply(
+                    ctx,
+                    embed=embeds.error(t(refusal, locale, role=found_role.mention)),
+                    ephemeral=True,
+                )
+                return
+            wanted_role = str(found_role.id)
+        await ctx.interaction.response.send_modal(
+            EditModal(found, locale, role=wanted_role or _ROLE_KEEP)
+        )
 
     @editevent.autocomplete("event")
     async def edit_autocomplete(
@@ -853,6 +1026,32 @@ class Events(commands.Cog):
             store, interaction.guild_id, interaction.user, current.strip().lower()
         )
 
+    @editevent.autocomplete("role")
+    async def edit_role_autocomplete(
+        self, interaction: discord.Interaction[Any], current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Offer the role choices of /editevent: keep, clear, or a server role (#201)."""
+        guild = interaction.guild
+        if guild is None:
+            return []
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = [
+            choice
+            for choice in (
+                app_commands.Choice(name="Keep the current role", value=_ROLE_KEEP),
+                app_commands.Choice(name="Clear the role", value=_ROLE_CLEAR),
+            )
+            if not needle or needle in choice.name.lower()
+        ]
+        choices += [
+            app_commands.Choice(name=clip(role.name, 100), value=str(role.id))
+            for role in guild.roles
+            if not role.managed
+            and role.id != guild.default_role.id
+            and (not needle or needle in role.name.lower())
+        ]
+        return choices[:_CHOICES]
+
     async def apply_edit(
         self,
         interaction: discord.Interaction[Any],
@@ -864,11 +1063,13 @@ class Events(commands.Cog):
         zone: str,
         description: str,
         lead: str,
+        role: str = _ROLE_KEEP,
     ) -> None:
         """Apply the submitted edit form: validate, store, redraw the card, tell the channel.
 
         The event may have moved on since the form was prefilled: the store refuses a stale
-        version, and an event that is no longer open is refused as well.
+        version, an event that is no longer open is refused as well, and a role the command
+        resolved is validated again (#201 -- a stale modal is at worst refused).
         """
         locale = locale_of(interaction)
         store = self._store
@@ -909,6 +1110,36 @@ class Events(commands.Cog):
         lead_seconds = int(lead_delta.total_seconds())
         moved = starts_at != old.starts_at
         reschedule = moved or lead_seconds != old.lead_seconds
+        # The role change the form carried (#201): "clear" resets the mode to today's behaviour,
+        # a new role keeps the mode, and "keep" changes neither.
+        guild = interaction.guild
+        ping_role_id = old.ping_role_id
+        ping_mode = old.ping_mode
+        if role == _ROLE_CLEAR:
+            ping_role_id, ping_mode = None, "attendees"
+        elif role != _ROLE_KEEP:
+            wanted = role.strip()
+            found_role = (
+                guild.get_role(int(wanted))
+                if guild is not None and wanted.isascii() and wanted.isdigit()
+                else None
+            )
+            if found_role is None:
+                await respond(
+                    interaction,
+                    embed=embeds.error(t("events.role_missing", locale)),
+                    ephemeral=True,
+                )
+                return
+            refusal = _role_refusal(interaction, found_role)
+            if refusal is not None:
+                await respond(
+                    interaction,
+                    embed=embeds.error(t(refusal, locale, role=found_role.mention)),
+                    ephemeral=True,
+                )
+                return
+            ping_role_id = found_role.id
         try:
             updated = await store.edit(
                 event_id,
@@ -919,6 +1150,8 @@ class Events(commands.Cog):
                     starts_at=starts_at,
                     lead_seconds=lead_seconds,
                     zone=tz.key,
+                    ping_role_id=ping_role_id,
+                    ping_mode=ping_mode,
                 ),
                 reschedule,
             )
@@ -1026,11 +1259,11 @@ class Events(commands.Cog):
             raise UnknownStageError(f"event job {job.id} has an unknown stage {stage!r}")
 
     async def _remind(self, store: EventStore, event: Event, job: Job) -> None:
-        """Ping everyone who is going or might go, unless the event is about to start anyway."""
+        """Ping the role and those going or maybe, unless the event is about to start anyway."""
         if utcnow() < event.starts_at:
             summary = await store.summary(event.id)
             people = [rsvp.user_id for rsvp in (*summary.going, *summary.maybe)]
-            if people:
+            if people or (event.ping_mode in PING_ROLES and event.ping_role_id is not None):
                 await self._announce(event, people, job.id)
         await store.advance(event.id, job.id, event.starts_at, {"stage": "start"})
 
@@ -1045,8 +1278,45 @@ class Events(commands.Cog):
             status="started",
         )
 
+    def _ping_role(
+        self, event: Event, channel: discord.abc.Messageable | None = None
+    ) -> discord.Role | None:
+        """The role the reminder pings, re-read from the guild cache (#201), or ``None``.
+
+        ``None`` means the attendees are pinged instead: the mode says so, no role was picked, or
+        the role was deleted meanwhile (logged). A role that stopped being mentionable is still
+        sent: logged when Aha may not Mention Everyone, in which case Discord simply does not
+        notify. The host's permission is not re-checked here -- it was checked when the event was
+        configured, as with Discord's own scheduled events (docs/runbooks/events.md).
+        """
+        if event.ping_mode not in PING_ROLES or event.ping_role_id is None:
+            return None
+        guild = self.bot.get_guild(event.guild_id)
+        role = guild.get_role(event.ping_role_id) if guild is not None else None
+        if role is None:
+            log.info(
+                "Event %s: the ping role %s is gone; pinging the attendees instead",
+                event.id,
+                event.ping_role_id,
+            )
+            return None
+        if not role.mentionable and channel is not None:
+            me = guild.me if guild is not None else None  # the role came from this guild
+            if (
+                me is None
+                or not isinstance(channel, (discord.abc.GuildChannel, discord.Thread))
+                or not channel.permissions_for(me).mention_everyone
+            ):
+                log.info(
+                    "Event %s: the ping role %s is not mentionable and Aha may not Mention "
+                    "Everyone; the ping will not notify",
+                    event.id,
+                    role.id,
+                )
+        return role
+
     async def _announce(self, event: Event, people: list[int], job_id: int) -> None:
-        """Post the reminder in the event's channel, pinging only the people who answered.
+        """Post the reminder in the event's channel, pinging the role and/or the people (#201).
 
         Discord drops a repeat of a message with the same nonce, so a redelivered job does not ping
         twice. A channel the bot can no longer use is logged and skipped: the event goes on.
@@ -1055,6 +1325,13 @@ class Events(commands.Cog):
         if channel is None:
             log.info("Event %s: no channel to remind in", event.id)
             return
+        role = self._ping_role(event, channel)
+        # ``role`` mode pings the role only; ``both`` pings the role and the people; a role that
+        # is gone falls back to the people (``_ping_role`` logged it).
+        users = [] if role is not None and event.ping_mode == "role" else people
+        if role is None and not users:
+            return  # nothing to ping: the role is gone and nobody answered
+        role_mention = f"<@&{role.id}>" if role is not None else None
         locale = event.locale
         unix = _unix(event.starts_at)
         card = (
@@ -1069,16 +1346,19 @@ class Events(commands.Cog):
             when=f"<t:{unix}:R>",
             card=card,
         )
-        chunks = _mention_chunks(people)
+        chunks = _mention_chunks(users, len(role_mention) + 1 if role_mention else 0)
+        allowed_roles = [discord.Object(id=role.id)] if role is not None else False
         for number, chunk in enumerate(chunks[:_REMINDER_MESSAGES]):
             mentions = " ".join(f"<@{user_id}>" for user_id in chunk)
+            if number == 0 and role_mention is not None:
+                mentions = f"{role_mention} {mentions}".strip()
             try:
                 await channel.send(
                     f"{header}\n{mentions}" if number == 0 else mentions,
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False,
-                        roles=False,
-                        users=[discord.Object(id=user_id) for user_id in chunk],
+                        roles=allowed_roles,
+                        users=[discord.Object(id=user_id) for user_id in chunk] or False,
                     ),
                     nonce=f"ev{job_id}.{number}",
                 )
@@ -1086,7 +1366,7 @@ class Events(commands.Cog):
                 log.info("Event %s: the channel does not take the reminder", event.id)
                 return
         if len(chunks) > _REMINDER_MESSAGES:
-            log.warning("Event %s: %s people were not pinged", event.id, len(people))
+            log.warning("Event %s: %s people were not pinged", event.id, len(users))
 
     async def _channel(self, channel_id: int) -> discord.abc.Messageable | None:
         """The channel (cached or fetched), or ``None`` when it is gone or cannot hold messages."""
