@@ -8,7 +8,9 @@ set". When the comparison is unsure it reports a change: a redundant sync costs 
 while a wrongly skipped sync leaves users with stale commands.
 
 The functions here are pure and work on plain payload dicts;
-:meth:`aha.bot.AhaBot.sync_commands` does the I/O.
+:meth:`aha.bot.AhaBot.sync_commands` does the I/O. Nested option lists (a group's
+subcommands, a subcommand's parameters) are pruned at every depth and sorted by name,
+so Discord's unreliable subcommand ordering never forces a bulk write (#197).
 """
 
 from __future__ import annotations
@@ -68,6 +70,40 @@ def _prune(value: Any) -> Any:
     return value
 
 
+def _option_name(entry: Any) -> str:
+    """The sort key of one options entry: its name, or ``""`` for anything unexpected."""
+    return str(entry.get("name", "")) if isinstance(entry, Mapping) else ""
+
+
+def _normalize_options(value: Any) -> Any:
+    """Prune an options list and sort it by entry name at every depth (#197).
+
+    A group's subcommands and a subcommand's parameters are nested options lists. Two
+    rules keep them comparing by content rather than layout: Discord does not refresh
+    the visual order of subcommands on a bulk overwrite
+    (discord/discord-api-docs#3169) and a pure reorder is not worth a write, so each
+    list is sorted by name; and unset defaults (``required: false``, null
+    localizations, an empty ``options`` list) are pruned at every depth, not only at
+    the top, so a parameter-less subcommand compares like one whose empty list Discord
+    omits.
+    """
+    if isinstance(value, (list, tuple)):
+        return sorted((_normalize_entry(entry) for entry in value), key=_option_name)
+    return value
+
+
+def _normalize_entry(entry: Any) -> Any:
+    """Prune one options entry; its nested ``options`` list is normalized the same way."""
+    if not isinstance(entry, Mapping):
+        return _prune(entry)
+    pruned: dict[Any, Any] = {}
+    for key, item in sorted(entry.items()):
+        normalized = _normalize_options(item) if key == "options" else _prune(item)
+        if not _is_empty(normalized):
+            pruned[key] = normalized
+    return pruned
+
+
 def _contexts(contexts: Iterable[int] | None, dm_permission: bool) -> list[int]:
     if contexts is not None:
         return sorted(contexts)
@@ -89,7 +125,7 @@ def local_signature(payload: Mapping[str, Any]) -> dict[str, Any]:
         "name": payload["name"],
         "description": payload.get("description", ""),
         "type": payload.get("type", _CHAT_INPUT),
-        "options": _prune(payload.get("options") or []),
+        "options": _normalize_options(payload.get("options") or []),
         "nsfw": bool(payload.get("nsfw")),
         "default_member_permissions": payload.get("default_member_permissions"),
         "contexts": _contexts(payload.get("contexts"), payload.get("dm_permission") is not False),
@@ -112,7 +148,7 @@ def remote_signature(payload: Mapping[str, Any]) -> dict[str, Any]:
         "name": payload["name"],
         "description": payload.get("description", ""),
         "type": payload.get("type", _CHAT_INPUT),
-        "options": _prune(payload.get("options") or []),
+        "options": _normalize_options(payload.get("options") or []),
         "nsfw": bool(payload.get("nsfw")),
         # Discord sends the permission bitfield as a string; the local tree uses an int.
         "default_member_permissions": None if permissions is None else int(permissions),

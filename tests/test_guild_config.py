@@ -296,6 +296,23 @@ def test_an_unknown_command_is_refused() -> None:
     assert text(ctx) == "There is no command `nope`."
 
 
+def test_a_group_and_a_single_subcommand_can_be_disabled() -> None:
+    """#197: /configure accepts a group name and a qualified subcommand name alike."""
+    settings = FakeSettings()
+    cog = make(settings)
+    bot = cast("Any", cog.bot)
+    bot.known_commands |= {"announce", "announce create"}
+    ctx = ctx_for(bot)
+
+    configure(cog, ctx, "disable", "announce")
+    configure(cog, ctx, "disable", "/ANNOUNCE CREATE")
+
+    assert settings.calls == [
+        ("disable", 11, "announce", 33),
+        ("disable", 11, "announce create", 33),
+    ]
+
+
 def test_configure_without_a_database_says_so() -> None:
     cog = make(None)
     ctx = ctx_for(cast("Any", cog.bot))

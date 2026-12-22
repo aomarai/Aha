@@ -11,13 +11,17 @@ from __future__ import annotations
 from typing import Any, cast
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from aha.bot import AhaBot
+from aha.commands import BotLike, hybrid_group, hybrid_subcommand
+from aha.config import Settings
 
 __all__ = [
     "FakeClock",
     "Named",
+    "SampleGroup",
     "StubBot",
     "StubContext",
     "StubInteraction",
@@ -28,6 +32,7 @@ __all__ = [
     "assert_no_mentions",
     "assert_reply",
     "http_error",
+    "sample_bot",
     "stub_command",
 ]
 
@@ -195,6 +200,45 @@ def stub_command(
     """Return a fake ``commands.Command`` as yielded by ``walk_commands``."""
     extras = {} if category is None else {"category": category}
     return Named(qualified_name=name, description=description, hidden=hidden, extras=extras)
+
+
+class SampleGroup(commands.Cog):
+    """A sample hybrid group for the group-support fixtures (#197).
+
+    One group with two subcommands, declared through :func:`aha.commands.hybrid_subcommand`
+    (the mypy-safe ``.command()`` shortcut): the group carries the ``/help`` category and
+    the ``app_commands`` attributes the subcommands inherit, so the help, docs, i18n and
+    cmdsync tests all render the same cog.
+    """
+
+    def __init__(self, bot: BotLike) -> None:
+        self.bot = bot
+
+    @hybrid_group(
+        name="announce",
+        description="Post the server's announcements.",
+        extras={"category": "Info"},
+    )
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_messages=True)
+    async def announce(self, ctx: commands.Context[commands.Bot]) -> None:
+        """The group's text-side callback; app commands invoke the subcommands, not this."""
+
+    @hybrid_subcommand(announce, name="create", description="Create an announcement.")
+    @app_commands.describe(text="The announcement to post.")
+    async def create(self, ctx: commands.Context[commands.Bot], text: str) -> None:
+        """Post one announcement."""
+
+    @hybrid_subcommand(announce, name="list", description="List recent announcements.")
+    async def list_announcements(self, ctx: commands.Context[commands.Bot]) -> None:
+        """List the recent announcements."""
+
+
+async def sample_bot() -> AhaBot:
+    """An ``AhaBot`` with only :class:`SampleGroup` loaded, for the group fixtures (#197)."""
+    bot = AhaBot(Settings(token="test-token"))
+    await bot.add_cog(SampleGroup(bot))
+    return bot
 
 
 def as_bot(stub: StubBot) -> commands.Bot:

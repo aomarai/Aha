@@ -12,6 +12,7 @@ from discord import app_commands
 from scripts import gen_command_docs as gen
 
 from aha.bot import AhaBot
+from tests.helpers import sample_bot
 
 
 def test_the_committed_command_reference_is_current() -> None:
@@ -97,6 +98,22 @@ def test_permissions_are_named_when_a_command_needs_them() -> None:
     assert gen._permissions(discord.Permissions.none()) is None
     needs = gen._permissions(discord.Permissions(manage_guild=True, manage_messages=True))
     assert needs == "Manage Guild, Manage Messages"
+
+
+def test_a_groups_subcommand_is_documented_under_the_groups_category() -> None:
+    """#197: a subcommand gets its own section, in the group's category, with the
+    group's Discord-side facts (a subcommand payload carries none of its own)."""
+    bot = asyncio.run(sample_bot())
+    text = gen._markdown(bot)
+
+    assert "### `/announce create`" in text
+    assert "### `/announce list`" in text
+    assert "| `text` | yes | The announcement to post. |" in text
+    assert "Usage: `/announce create <text>`" in text
+    assert "*servers only; needs: Manage Messages.*" in text
+    assert "## Info\n" in text  # the category the group declares
+    # The group itself has no section of its own.
+    assert "### `/announce`\n" not in text
 
 
 def test_a_server_wide_cooldown_is_not_described_as_personal() -> None:

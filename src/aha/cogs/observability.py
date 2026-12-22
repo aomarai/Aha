@@ -6,7 +6,8 @@ each cog) keeps the numbers consistent and new commands covered automatically:
 * ``on_command_completion``: a command that finished, for message *and* hybrid slash commands.
   discord.py also fires ``app_command_completion`` for a hybrid slash command, which would
   double-count, so that event is used only for **context menus**, which have no other event.
-  Every other command goes through :func:`aha.commands.hybrid_command`, so none is missed.
+  Every other command goes through :func:`aha.commands.hybrid_command` (a group's
+  subcommands are hybrid commands too, #197), so none is missed.
 * ``on_command_error``: failures of message and hybrid commands.
 * ``on_app_command_error``: failures raised by the command tree itself, such as the bot-wide
   rate limit rejecting a slash invocation before the command runs.
