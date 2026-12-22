@@ -33,7 +33,7 @@ from aha.dbmigrate import (
     require_current,
     status,
 )
-from aha.eventstore import EventLimitError, EventStore
+from aha.eventstore import Event, EventChanges, EventConflictError, EventLimitError, EventStore
 from aha.exportstore import ExportStore
 from aha.guilddata import GuildStores
 from aha.guildsettings_store import GuildSettings, GuildSettingsStore
@@ -1066,6 +1066,7 @@ async def _event(
     guild_id: int = 1,
     host_id: int = 7,
     title: str = "Game night",
+    zone: str = "UTC",
     guild_limit: int = 25,
     host_limit: int = 10,
 ) -> int:
@@ -1078,6 +1079,7 @@ async def _event(
         starts_at=_later(86400),
         lead_seconds=3600,
         locale="de",
+        zone=zone,
         run_at=_later(82800),
         payload={"stage": "remind"},
         guild_limit=guild_limit,
@@ -1328,6 +1330,157 @@ async def test_an_open_event_whose_job_is_gone_can_still_be_cancelled_and_purged
     assert cancelled is not None and cancelled.status == "cancelled"
     assert await events.purge_guild(2) == 1  # no job to delete, the event still goes
     assert await events.get(other) is None
+
+
+async def test_creating_an_event_stores_the_zone_and_starts_at_version_zero(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+
+    event_id = await _event(events, zone="Europe/Berlin")
+
+    event = await events.get(event_id)
+    assert event is not None
+    assert (event.zone, event.version) == ("Europe/Berlin", 0)
+
+
+async def test_editing_an_event_bumps_its_version_and_a_stale_edit_is_refused(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    original = await events.get(event_id)
+    assert original is not None and original.job_id is not None
+    changes = EventChanges(
+        title="Movie night",
+        description="Bring popcorn",
+        starts_at=original.starts_at,
+        lead_seconds=3600,
+        zone="Europe/Berlin",
+    )
+
+    edited = await events.edit(event_id, 0, changes, reschedule=False)
+
+    assert edited is not None
+    assert (edited.title, edited.description, edited.zone) == (
+        "Movie night",
+        "Bring popcorn",
+        "Europe/Berlin",
+    )
+    assert edited.version == 1 and edited.starts_at == original.starts_at
+    assert edited.job_id == original.job_id  # nothing moved: the job stays
+    reread = await events.get(event_id)
+    assert reread is not None and (reread.title, reread.version) == ("Movie night", 1)
+
+    with pytest.raises(EventConflictError):
+        await events.edit(event_id, 0, changes, reschedule=False)  # a stale form
+
+    again = await events.edit(event_id, 1, changes, reschedule=False)
+    assert again is not None and again.version == 2
+    assert await events.edit(999, 0, changes, reschedule=False) is None
+
+
+async def test_rescheduling_an_edit_replaces_exactly_one_job(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    first = await events.get(event_id)
+    assert first is not None and first.job_id is not None
+    new_start = _later(86400 * 2)
+    changes = EventChanges(
+        title="Game night",
+        description="Bring snacks",
+        starts_at=new_start,
+        lead_seconds=7200,
+        zone="UTC",
+    )
+
+    edited = await events.edit(event_id, first.version, changes, reschedule=True)
+
+    assert edited is not None and edited.job_id is not None
+    assert edited.job_id != first.job_id and edited.version == first.version + 1
+    jobs = await _event_jobs(store, 1)
+    assert [(j.id, j.payload) for j in jobs] == [
+        (edited.job_id, {"stage": "remind", "event_id": event_id})
+    ]  # the old job is gone, the new one takes its place
+    async with store._db.acquire() as conn:
+        row = await conn.fetchrow("SELECT run_at FROM scheduled_jobs WHERE id = $1", edited.job_id)
+    assert row is not None and row["run_at"] == new_start - timedelta(seconds=7200)
+
+
+async def test_an_edit_moving_inside_a_minute_stages_the_start_not_a_reminder(
+    store: JobStore,
+) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    first = await events.get(event_id)
+    assert first is not None
+    new_start = _later(120)  # two minutes out, with an hour of lead: the reminder would be past
+    changes = EventChanges(
+        title="Game night",
+        description="Bring snacks",
+        starts_at=new_start,
+        lead_seconds=3600,
+        zone=None,
+    )
+
+    edited = await events.edit(event_id, first.version, changes, reschedule=True)
+
+    assert edited is not None and edited.zone is None
+    (job,) = await _event_jobs(store, 1)
+    assert job.payload == {"stage": "start", "event_id": event_id}
+    async with store._db.acquire() as conn:
+        row = await conn.fetchrow("SELECT run_at FROM scheduled_jobs WHERE id = $1", job.id)
+    assert row is not None and row["run_at"] == new_start
+
+
+async def test_a_cancelled_or_started_event_cannot_be_edited(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    first = await events.get(event_id)
+    assert first is not None
+    changes = EventChanges(
+        title="Movie night",
+        description="Bring snacks",
+        starts_at=first.starts_at,
+        lead_seconds=3600,
+        zone="UTC",
+    )
+    await events.cancel(event_id, _later(86400 * 7))
+
+    assert await events.edit(event_id, first.version, changes, reschedule=False) is None
+
+    other = await _event(events, host_id=8)
+    started = await events.get(other)
+    assert started is not None and started.job_id is not None
+    assert await events.advance(
+        other, started.job_id, _later(10), {"stage": "purge"}, status="started"
+    )
+    assert await events.edit(other, started.version, changes, reschedule=False) is None
+
+
+async def test_two_edits_at_the_same_version_exactly_one_wins(store: JobStore) -> None:
+    events = _events(store)
+    event_id = await _event(events)
+    first = await events.get(event_id)
+    assert first is not None
+    a = EventChanges(
+        title="A night", description="", starts_at=first.starts_at, lead_seconds=3600, zone=None
+    )
+    b = EventChanges(
+        title="B night", description="", starts_at=first.starts_at, lead_seconds=3600, zone=None
+    )
+
+    results = await asyncio.gather(
+        events.edit(event_id, first.version, a, reschedule=False),
+        events.edit(event_id, first.version, b, reschedule=False),
+        return_exceptions=True,
+    )
+
+    wins = [r for r in results if isinstance(r, Event)]
+    losses = [r for r in results if isinstance(r, EventConflictError)]
+    assert len(wins) == 1 and len(losses) == 1
+    reread = await events.get(event_id)
+    assert reread is not None and reread.title == wins[0].title
 
 
 async def test_the_export_slot_is_granted_once_per_interval_even_when_pods_race(

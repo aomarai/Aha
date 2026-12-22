@@ -6,6 +6,13 @@ for how a release is cut.
 
 ## [Unreleased]
 
+### Added
+- `/editevent` (#200): the host of an event, or anyone with Manage Events, edits an open event —
+  title, start, description, reminder lead and timezone — through a form prefilled with the stored
+  values. Two people editing at the same moment cannot overwrite each other (the loser is told the
+  event changed meanwhile), and when the start or the lead moves the reminder chain is re-staged and
+  the channel gets one notice mentioning those who answered Going or Maybe. Migration 0014.
+
 ### Fixed
 - Event reads are forward-compatible: the card summary on an older revision skips an answer a
   newer release added (a waitlist ships with #202) instead of crashing, and an event job whose

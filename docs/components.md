@@ -43,10 +43,13 @@ A modal (`discord.ui.Modal`) is a form, and it is in memory like a `View`: it is
 and cannot be registered as a dynamic item. The rule-5 exception covers it, with these limits:
 
 - **It carries one small value and nothing else.** `/event`'s create modal holds the reminder lead
-  time and its Going modal the event id; `on_submit` reads everything else from the database, so a
-  stale modal can at worst be refused.
+  time, its Going modal the event id, and `/editevent`'s edit modal the event id with the version
+  it was prefilled from; `on_submit` reads everything else from the database, so a stale modal can
+  at worst be refused.
 - **Opening it must be the first response** (`interaction.response.send_modal`), within three
-  seconds, so do no database work before it. Check what you need in `on_submit`.
+  seconds, so do no database work before it. Check what you need in `on_submit`. The one documented
+  exception: `/editevent` does a single primary-key read to prefill the form, bounded by
+  `asyncio.timeout(1.5)`; a slow store answers "busy" instead of holding Discord's three seconds.
 - **Text boxes go in a `discord.ui.Label`** (`TextInput.label` is deprecated). A modal has at most
   five rows, a title of at most 45 characters and labels of at most 45.
 - **Answer every submit.** Modal `on_error` cannot be overridden in a type-correct way, so wrap the

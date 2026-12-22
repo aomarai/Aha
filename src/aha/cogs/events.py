@@ -1,4 +1,5 @@
-"""Event sign-ups: ``/event``, ``/events``, ``/myevents`` and ``/cancelevent`` (#183).
+"""Event sign-ups: ``/event``, ``/editevent``, ``/events``, ``/myevents`` and ``/cancelevent``
+(#183, #200).
 
 ``/event`` opens a modal (title, date and time, timezone, description) and posts an event card in
 the channel with three buttons: Going, Maybe and Can't go. Going opens a second small modal for the
@@ -9,8 +10,9 @@ Nothing about an event lives in memory. A button's ``custom_id`` carries only th
 event id (``aha:rsvp:<answer>:<event id>``), registered as a dynamic item, so a click that lands on
 another pod or after a restart works (docs/components.md, rule 1). A modal is the one exception
 (rule 5): it is in memory for as long as it takes someone to fill it in. The create modal carries
-only the lead time, and the Going modal only the event id; ``on_submit`` reads everything else from
-the database again, so a stale modal can at worst be refused.
+only the lead time, the Going modal only the event id, and the edit modal the event id with the
+version it was prefilled from (#200 — its prefill read is the documented exception); ``on_submit``
+reads everything else from the database again, so a stale modal can at worst be refused.
 
 The reminder, start and purge steps run as scheduled jobs: see :func:`setup` and
 :mod:`aha.eventstore`.
@@ -18,6 +20,7 @@ The reminder, start and purge steps run as scheduled jobs: see :func:`setup` and
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable
@@ -33,7 +36,16 @@ from aha import embeds, logctx
 from aha.bot import AhaBot
 from aha.commands import hybrid_command
 from aha.durations import DurationError, parse_duration
-from aha.eventstore import KIND, Event, EventLimitError, EventStore, Rsvp, Summary
+from aha.eventstore import (
+    KIND,
+    Event,
+    EventChanges,
+    EventConflictError,
+    EventLimitError,
+    EventStore,
+    Rsvp,
+    Summary,
+)
 from aha.eventtime import WhenError, parse_when, resolve_zone
 from aha.i18n import DEFAULT_LOCALE, locale_of, t
 from aha.jobstore import Job
@@ -49,6 +61,7 @@ __all__ = [
     "MAX_OPEN_HOST",
     "PURGE_AFTER",
     "CreateModal",
+    "EditModal",
     "Events",
     "GoingModal",
     "RsvpButton",
@@ -58,6 +71,7 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+audit = logging.getLogger("aha.audit")
 
 #: Most open events a server, and one host in it, may have.
 MAX_OPEN_GUILD = 25
@@ -94,6 +108,10 @@ _CHOICES = 25
 #: Room for the people of one answer in an embed field (Discord allows 1024 characters).
 _FIELD_ROOM = 1000
 
+#: How long the prefill read of ``/editevent`` may take before the command answers "busy" instead
+#: of opening the form (docs/components.md, Modals: the one database read before a modal).
+_PREFILL_SECONDS = 1.5
+
 ANSWERS = ("going", "maybe", "no")
 
 
@@ -104,6 +122,31 @@ def utcnow() -> datetime:
 
 def _unix(moment: datetime) -> int:
     return int(moment.timestamp())
+
+
+def _format_lead(seconds: int) -> str:
+    """A lead in seconds as text the edit form accepts back (``5400`` -> ``1h 30m``)."""
+    parts = []
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60), ("s", 1)):
+        value, seconds = divmod(seconds, size)
+        if value:
+            parts.append(f"{value}{unit}")
+    return " ".join(parts) or "0s"  # /event never stores zero, but the form stays honest
+
+
+def _prefill_when(event: Event) -> str:
+    """The stored start as the edit form's text, in the event's own timezone (UTC before #200)."""
+    zone = resolve_zone(event.zone or "")
+    return f"{event.starts_at.astimezone(zone):%Y-%m-%d %H:%M}"
+
+
+def _changed_fields(old: Event, updated: Event) -> list[str]:
+    """The names of the fields an edit changed (never their values: the audit trail names)."""
+    return [
+        name
+        for name in ("title", "description", "starts_at", "lead_seconds", "zone")
+        if getattr(old, name) != getattr(updated, name)
+    ]
 
 
 def _person(rsvp: Rsvp) -> str:
@@ -247,6 +290,35 @@ def _field(label: str, **options: Any) -> tuple[discord.ui.Label[Any], discord.u
     return discord.ui.Label(text=label, component=box), box
 
 
+def _mention_chunks(people: list[int]) -> list[list[int]]:
+    """Split mentions into messages that fit the reminder's mention room."""
+    chunks: list[list[int]] = [[]]
+    used = 0
+    for user_id in people:
+        mention_length = len(f"<@{user_id}>") + 1
+        if chunks[-1] and used + mention_length > _MENTION_ROOM:
+            chunks.append([])
+            used = 0
+        chunks[-1].append(user_id)
+        used += mention_length
+    return chunks
+
+
+async def _editable_choices(
+    store: EventStore, guild_id: int, user: Any, needle: str
+) -> list[app_commands.Choice[str]]:
+    """The open events of a server ``user`` may cancel or edit, as picker choices (#200)."""
+    choices = []
+    for event in await store.list_upcoming(guild_id, 100):
+        if not Events._may_cancel(event, user):
+            continue
+        if needle and needle not in event.title.lower():
+            continue
+        label = f"{event.title} · {event.starts_at:%Y-%m-%d %H:%M} UTC"
+        choices.append(app_commands.Choice(name=clip(label, 100), value=str(event.id)))
+    return choices[:_CHOICES]
+
+
 def rsvp_view(event_id: int, locale: str = DEFAULT_LOCALE) -> discord.ui.View:
     """The three buttons for an event card."""
     view = discord.ui.View(timeout=None)
@@ -346,8 +418,80 @@ class CreateModal(discord.ui.Modal):
         await _guard(interaction, "Creating an event", form)
 
 
+class EditModal(discord.ui.Modal):
+    """The form behind ``/editevent``, prefilled with what the event stores today (#200).
+
+    The prefill read happened before ``send_modal`` under ``asyncio.timeout`` (the documented
+    exception in docs/components.md, Modals), so the modal carries only the event id and the
+    version it was prefilled from, and ``on_submit`` re-reads and re-validates everything.
+    """
+
+    def __init__(self, event: Event, locale: str = DEFAULT_LOCALE) -> None:
+        super().__init__(title=t("events.edit_title", locale), timeout=600)
+        self.event_id = event.id
+        self.version = event.version
+        rows = [
+            _field(
+                t("events.field_title", locale),
+                default=clip(event.title, TITLE_LIMIT),
+                max_length=TITLE_LIMIT,
+            ),
+            _field(
+                t("events.field_when", locale),
+                default=_prefill_when(event),
+                placeholder=t("events.when_placeholder", locale),
+                max_length=40,
+            ),
+            _field(
+                t("events.field_zone", locale),
+                default=event.zone or "UTC",
+                max_length=40,
+                required=False,
+            ),
+            _field(
+                t("events.field_description", locale),
+                default=clip(event.description, DESCRIPTION_LIMIT),
+                style=discord.TextStyle.paragraph,
+                max_length=DESCRIPTION_LIMIT,
+                required=False,
+            ),
+            _field(
+                t("events.field_lead", locale),
+                default=_format_lead(event.lead_seconds),
+                max_length=20,
+            ),
+        ]
+        self.name_input = rows[0][1]
+        self.when_input = rows[1][1]
+        self.zone_input = rows[2][1]
+        self.description_input = rows[3][1]
+        self.lead_input = rows[4][1]
+        for label, _ in rows:
+            self.add_item(label)
+
+    async def on_submit(self, interaction: discord.Interaction[Any]) -> None:
+        """Validate the form, apply the edit and tell the channel when the start moved."""
+        logctx.bind_interaction(interaction)
+        cog = interaction.client.get_cog("Events")
+        if not isinstance(cog, Events):
+            locale = locale_of(interaction)
+            await respond(interaction, embed=embeds.error(t("events.off", locale)), ephemeral=True)
+            return
+        form = cog.apply_edit(
+            interaction,
+            self.event_id,
+            self.version,
+            title=" ".join(self.name_input.value.split()),
+            when=self.when_input.value,
+            zone=self.zone_input.value or "",
+            description=self.description_input.value or "",
+            lead=self.lead_input.value,
+        )
+        await _guard(interaction, "Editing an event", form)
+
+
 class Events(commands.Cog):
-    """Create events, collect answers, list and cancel them."""
+    """Create events, collect answers, edit them, list and cancel them."""
 
     def __init__(self, bot: AhaBot, store: EventStore | None = None) -> None:
         self.bot = bot
@@ -412,7 +556,8 @@ class Events(commands.Cog):
             return
         now = utcnow()
         try:
-            starts_at = parse_when(when, resolve_zone(zone), now)
+            tz = resolve_zone(zone)
+            starts_at = parse_when(when, tz, now)
         except WhenError as error:
             await respond(interaction, embed=embeds.error(t(error.key, locale)), ephemeral=True)
             return
@@ -440,6 +585,7 @@ class Events(commands.Cog):
                 starts_at=starts_at,
                 lead_seconds=int(lead.total_seconds()),
                 locale=locale,
+                zone=tz.key,
                 run_at=run_at,
                 payload={"stage": stage},
                 guild_limit=MAX_OPEN_GUILD,
@@ -601,7 +747,7 @@ class Events(commands.Cog):
 
     @staticmethod
     def _may_cancel(event: Event, user: Any) -> bool:
-        """The host, or anyone with Manage Events, may cancel an event."""
+        """The host, or anyone with Manage Events, may cancel or edit an event (#200)."""
         permissions = getattr(user, "guild_permissions", None)
         return event.host_id == user.id or bool(permissions and permissions.manage_events)
 
@@ -646,16 +792,198 @@ class Events(commands.Cog):
         store = self._store
         if store is None or interaction.guild_id is None:
             return []
-        needle = current.strip().lower()
-        choices = []
-        for event in await store.list_upcoming(interaction.guild_id, 100):
-            if not self._may_cancel(event, interaction.user):
-                continue
-            if needle and needle not in event.title.lower():
-                continue
-            label = f"{event.title} · {event.starts_at:%Y-%m-%d %H:%M} UTC"
-            choices.append(app_commands.Choice(name=clip(label, 100), value=str(event.id)))
-        return choices[:_CHOICES]
+        return await _editable_choices(
+            store, interaction.guild_id, interaction.user, current.strip().lower()
+        )
+
+    # -- /editevent -------------------------------------------------------------------------------
+
+    @hybrid_command(
+        name="editevent",
+        description="Edit one of your events.",
+        extras={"category": "Info"},
+    )
+    @app_commands.describe(event="The event to edit.")
+    @commands.guild_only()
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def editevent(self, ctx: commands.Context[commands.Bot], event: str) -> None:
+        """Open the edit form, prefilled with the event's stored values (#200)."""
+        store = await self._require_store(ctx)
+        if store is None or ctx.guild is None:
+            return
+        locale = locale_of(ctx)
+        if ctx.interaction is None:
+            await reply(
+                ctx, embed=embeds.error(t("events.slash_only_edit", locale)), ephemeral=True
+            )
+            return
+        wanted = event.strip()
+        if not (wanted.isascii() and wanted.isdigit() and len(wanted) <= _ID_DIGITS):
+            await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
+            return
+        found: Event | None = None
+        try:
+            # The one database read before a modal (docs/components.md, Modals): bounded, so a
+            # slow store answers "busy" instead of holding Discord's three seconds.
+            async with asyncio.timeout(_PREFILL_SECONDS):
+                found = await store.get(int(wanted))
+        except TimeoutError:
+            await reply(ctx, embed=embeds.error(t("events.edit_busy", locale)), ephemeral=True)
+            return
+        if found is None or found.guild_id != ctx.guild.id:
+            await reply(ctx, embed=embeds.error(t("events.cancel_missing", locale)), ephemeral=True)
+            return
+        if not self._may_cancel(found, ctx.author):
+            await reply(ctx, embed=embeds.error(t("events.edit_denied", locale)), ephemeral=True)
+            return
+        if found.status != "open":
+            await reply(ctx, embed=embeds.error(t("events.edit_closed", locale)), ephemeral=True)
+            return
+        await ctx.interaction.response.send_modal(EditModal(found, locale))
+
+    @editevent.autocomplete("event")
+    async def edit_autocomplete(
+        self, interaction: discord.Interaction[Any], current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Offer the open events this person may edit (the value is the event id)."""
+        store = self._store
+        if store is None or interaction.guild_id is None:
+            return []
+        return await _editable_choices(
+            store, interaction.guild_id, interaction.user, current.strip().lower()
+        )
+
+    async def apply_edit(
+        self,
+        interaction: discord.Interaction[Any],
+        event_id: int,
+        version: int,
+        *,
+        title: str,
+        when: str,
+        zone: str,
+        description: str,
+        lead: str,
+    ) -> None:
+        """Apply the submitted edit form: validate, store, redraw the card, tell the channel.
+
+        The event may have moved on since the form was prefilled: the store refuses a stale
+        version, and an event that is no longer open is refused as well.
+        """
+        locale = locale_of(interaction)
+        store = self._store
+        if store is None or interaction.guild_id is None:
+            await respond(
+                interaction, embed=embeds.error(t("events.unavailable", locale)), ephemeral=True
+            )
+            return
+        await interaction.response.defer()
+        try:
+            tz = resolve_zone(zone)
+        except WhenError as error:
+            await respond(interaction, embed=embeds.error(t(error.key, locale)), ephemeral=True)
+            return
+        now = utcnow()
+        try:
+            starts_at = parse_when(when, tz, now)
+        except WhenError as error:
+            await respond(interaction, embed=embeds.error(t(error.key, locale)), ephemeral=True)
+            return
+        if not title:
+            await respond(
+                interaction, embed=embeds.error(t("events.title_empty", locale)), ephemeral=True
+            )
+            return
+        try:
+            lead_delta = parse_duration(lead)
+        except DurationError:
+            lead_delta = None
+        if lead_delta is None or lead_delta > MAX_LEAD:
+            message = t("events.lead_invalid", locale, limit="7d")
+            await respond(interaction, embed=embeds.error(message), ephemeral=True)
+            return
+        old = await store.get(event_id)
+        if old is None or old.guild_id != interaction.guild_id:
+            await respond(interaction, embed=embeds.error(t("events.gone", locale)), ephemeral=True)
+            return
+        lead_seconds = int(lead_delta.total_seconds())
+        moved = starts_at != old.starts_at
+        reschedule = moved or lead_seconds != old.lead_seconds
+        try:
+            updated = await store.edit(
+                event_id,
+                version,
+                EventChanges(
+                    title=title,
+                    description=description.strip(),
+                    starts_at=starts_at,
+                    lead_seconds=lead_seconds,
+                    zone=tz.key,
+                ),
+                reschedule,
+            )
+        except EventConflictError:
+            await respond(
+                interaction, embed=embeds.error(t("events.edit_conflict", locale)), ephemeral=True
+            )
+            return
+        if updated is None:  # cancelled or started while the form was open
+            await respond(
+                interaction, embed=embeds.error(t("events.edit_closed", locale)), ephemeral=True
+            )
+            return
+        audit.info(
+            "Event edited",
+            extra={"event": "events.edited", "changed": _changed_fields(old, updated)},
+        )
+        await self.refresh_card(updated, buttons=True)
+        if moved:
+            summary = await store.summary(event_id)
+            people = [r.user_id for r in (*summary.going, *summary.maybe)]
+            if people:
+                await self._notify_moved(updated, old, people)
+        saved = plain(clip(updated.title, 60))
+        await respond(
+            interaction,
+            embed=embeds.success(t("events.edited", locale, title=saved)),
+            ephemeral=True,
+        )
+
+    async def _notify_moved(self, event: Event, old: Event, people: list[int]) -> None:
+        """Tell the channel the start moved, pinging those who answered Going or Maybe (#200).
+
+        Sent after the edit is committed and chunked like the reminder; a failure here is logged
+        and the edit stands. Discord drops a repeat of a message carrying the same nonce.
+        """
+        channel = await self._channel(event.channel_id)
+        if channel is None:
+            log.info("Event %s: no channel to announce the move in", event.id)
+            return
+        header = t(
+            "events.moved",
+            event.locale,
+            title=plain(clip(event.title, 80)),
+            new=f"<t:{_unix(event.starts_at)}:F>",
+            was=f"<t:{_unix(old.starts_at)}:F>",
+        )
+        chunks = _mention_chunks(people)
+        for number, chunk in enumerate(chunks[:_REMINDER_MESSAGES]):
+            mentions = " ".join(f"<@{user_id}>" for user_id in chunk)
+            try:
+                await channel.send(
+                    f"{header}\n{mentions}" if number == 0 else mentions,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False,
+                        roles=False,
+                        users=[discord.Object(id=user_id) for user_id in chunk],
+                    ),
+                    nonce=f"evedit{event.id}.{event.version}",
+                )
+            except discord.HTTPException:
+                log.info("Event %s: the channel does not take the move notice", event.id)
+                return
+        if len(chunks) > _REMINDER_MESSAGES:
+            log.warning("Event %s: %s people were not pinged about the move", event.id, len(people))
 
     # -- the scheduled steps ----------------------------------------------------------------------
 
@@ -741,15 +1069,7 @@ class Events(commands.Cog):
             when=f"<t:{unix}:R>",
             card=card,
         )
-        chunks: list[list[int]] = [[]]
-        used = 0
-        for user_id in people:
-            mention_length = len(f"<@{user_id}>") + 1
-            if chunks[-1] and used + mention_length > _MENTION_ROOM:
-                chunks.append([])
-                used = 0
-            chunks[-1].append(user_id)
-            used += mention_length
+        chunks = _mention_chunks(people)
         for number, chunk in enumerate(chunks[:_REMINDER_MESSAGES]):
             mentions = " ".join(f"<@{user_id}>" for user_id in chunk)
             try:

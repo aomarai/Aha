@@ -9,6 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import discord
 import pytest
@@ -21,14 +22,24 @@ from aha.cogs.events import (
     MAX_OPEN_GUILD,
     MAX_OPEN_HOST,
     CreateModal,
+    EditModal,
     Events,
     GoingModal,
     RsvpButton,
+    _format_lead,
     render,
     rsvp_view,
 )
 from aha.cogs.events import setup as events_setup
-from aha.eventstore import Event, EventLimitError, EventStore, Rsvp, Summary
+from aha.eventstore import (
+    Event,
+    EventChanges,
+    EventConflictError,
+    EventLimitError,
+    EventStore,
+    Rsvp,
+    Summary,
+)
 from tests.helpers import (
     Named,
     StubBot,
@@ -56,6 +67,7 @@ class FakeStore:
         self.advances: list[tuple[Any, ...]] = []
         self.drops: list[tuple[int, int]] = []
         self.messages: dict[int, int] = {}
+        self.edits: list[tuple[int, int, EventChanges, bool]] = []
         self.limit: EventLimitError | None = None
         self.next_id = 1
         self.vanish_after_create = False
@@ -76,6 +88,7 @@ class FakeStore:
                 description=kwargs["description"],
                 starts_at=kwargs["starts_at"],
                 locale=kwargs["locale"],
+                zone=kwargs["zone"],
             )
         return event_id
 
@@ -154,6 +167,29 @@ class FakeStore:
         self.events[event_id] = replace_event(event, status="cancelled", job_id=None)
         return self.events[event_id]
 
+    async def edit(
+        self, event_id: int, version: int, changes: EventChanges, reschedule: bool
+    ) -> Event | None:
+        event = self.events.get(event_id)
+        if event is None or event.status != "open":
+            return None
+        if event.version != version:
+            raise EventConflictError(f"event {event_id} moved past version {version}")
+        self.edits.append((event_id, version, changes, reschedule))
+        job_id = (event.job_id or 0) + 1000 if reschedule else event.job_id
+        updated = replace_event(
+            event,
+            title=changes.title,
+            description=changes.description,
+            starts_at=changes.starts_at,
+            lead_seconds=changes.lead_seconds,
+            zone=changes.zone,
+            version=event.version + 1,
+            job_id=job_id,
+        )
+        self.events[event_id] = updated
+        return updated
+
 
 def make_event(**changes: Any) -> Event:
     values: dict[str, Any] = {
@@ -168,6 +204,8 @@ def make_event(**changes: Any) -> Event:
         "lead_seconds": 3600,
         "status": "open",
         "locale": "en-US",
+        "zone": None,
+        "version": 0,
         "job_id": 5,
     }
     values.update(changes)
@@ -284,6 +322,7 @@ def test_the_fake_store_has_the_real_signatures() -> None:
         "set_rsvp",
         "summary",
         "cancel",
+        "edit",
         "advance",
         "drop",
     ):
@@ -299,6 +338,7 @@ def test_the_fake_store_has_the_real_signatures() -> None:
         "starts_at",
         "lead_seconds",
         "locale",
+        "zone",
         "run_at",
         "payload",
         "guild_limit",
@@ -687,9 +727,10 @@ def test_every_command_says_so_without_a_database() -> None:
         ctx = slash()
         command(cog, name, ctx, *(("1h",) if name == "event" else ()))
         assert text(ctx) == "Events need a database, which this deployment does not have."
-    ctx = slash()
-    command(cog, "cancelevent", ctx, "1")
-    assert text(ctx).startswith("Events need a database")
+    for name in ("cancelevent", "editevent"):
+        ctx = slash()
+        command(cog, name, ctx, "1")
+        assert text(ctx).startswith("Events need a database")
 
 
 # ----------------------------------------------------------------------------- creating
@@ -733,6 +774,7 @@ def test_a_valid_form_creates_the_event_and_posts_its_card(monkeypatch: pytest.M
     assert created["title"] == "Game night"
     assert created["starts_at"] == datetime(2026, 12, 5, 18, 30, tzinfo=UTC)
     assert created["lead_seconds"] == 3600
+    assert created["zone"] == "Europe/Berlin"  # the canonical IANA name, not what was typed
     assert (created["guild_limit"], created["host_limit"]) == (MAX_OPEN_GUILD, MAX_OPEN_HOST)
     assert created["payload"] == {"stage": "remind"}
     assert created["run_at"] == datetime(2026, 12, 5, 17, 30, tzinfo=UTC)
@@ -885,9 +927,15 @@ def test_a_create_that_crashes_is_logged_and_answered(
     assert "Creating an event failed" in caplog.text
 
 
-def test_both_modals_fit_discords_limits() -> None:
+def test_the_modals_fit_discords_limits() -> None:
     async def go() -> None:
-        for modal in (CreateModal(DEFAULT_LEAD), GoingModal(1), CreateModal(DEFAULT_LEAD, "de")):
+        for modal in (
+            CreateModal(DEFAULT_LEAD),
+            GoingModal(1),
+            CreateModal(DEFAULT_LEAD, "de"),
+            EditModal(make_event()),
+            EditModal(make_event(zone="Europe/Berlin"), "de"),
+        ):
             assert len(modal.title) <= 45
             assert len(modal.children) <= 5
             for item in modal.children:
@@ -981,9 +1029,9 @@ def test_my_events_when_there_is_nothing() -> None:
 
 def test_a_list_in_a_dm_does_nothing() -> None:
     cog = make(FakeStore())
-    for name in ("events", "myevents", "cancelevent"):
+    for name in ("events", "myevents", "cancelevent", "editevent"):
         ctx = StubContext(guild=False)
-        command(cog, name, ctx, *(("1",) if name == "cancelevent" else ()))
+        command(cog, name, ctx, *(("1",) if name in ("cancelevent", "editevent") else ()))
         assert ctx.replies == []
 
 
@@ -1122,16 +1170,524 @@ def test_the_picker_is_empty_without_a_store_or_outside_a_server() -> None:
     assert run(cast("Any", cog).cancel_autocomplete(as_interaction(interaction), "")) == []
 
 
+# ----------------------------------------------------------------------------- editing
+
+
+def edit_ctx(*, user_id: int = 33, manage: bool = False) -> StubContext:
+    """A slash ``/editevent`` context: the person, their permissions, and a modal recorder."""
+    return slash(cancel_ctx(user_id=user_id, manage=manage))
+
+
+def submit_edit(
+    cog: Events | None,
+    *,
+    event_id: int = 1,
+    version: int = 0,
+    title: str = "Game night",
+    when: str = "3d",
+    zone: str | None = "",
+    description: str | None = "Bring snacks",
+    lead: str = "1h",
+    interaction: EventInteraction | None = None,
+) -> EventInteraction:
+    interaction = interaction or EventInteraction(cog, user_id=33)
+
+    async def go() -> None:
+        modal = EditModal(make_event(id=event_id, version=version))
+        modal.name_input._value = title
+        modal.when_input._value = when
+        modal.zone_input._value = zone
+        modal.description_input._value = description
+        modal.lead_input._value = lead
+        await modal.on_submit(as_interaction(interaction))
+
+    run(go())
+    return interaction
+
+
+@pytest.mark.parametrize(
+    ("seconds", "shown"),
+    [
+        (0, "0s"),
+        (30, "30s"),
+        (90, "1m 30s"),
+        (3600, "1h"),
+        (5400, "1h 30m"),
+        (86400, "1d"),
+        (90061, "1d 1h 1m 1s"),
+    ],
+)
+def test_the_lead_is_shown_in_a_form_that_accepts_it_back(seconds: int, shown: str) -> None:
+    assert _format_lead(seconds) == shown
+
+
+def test_editevent_opens_the_form_prefilled_with_what_is_stored() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    cog = make(store)
+    ctx = edit_ctx()
+
+    command(cog, "editevent", ctx, "1")
+
+    (modal,) = ctx.interaction.modals
+    assert isinstance(modal, EditModal)
+    assert (modal.event_id, modal.version) == (1, 0)
+    assert modal.name_input.value == "Game night"
+    assert modal.when_input.value == f"{START:%Y-%m-%d %H:%M}"  # no zone stored: shown in UTC
+    assert modal.zone_input.value == "UTC"
+    assert modal.description_input.value == "Bring snacks"
+    assert modal.lead_input.value == "1h"
+    assert ctx.replies == []
+
+
+def test_the_form_is_prefilled_in_the_events_own_timezone() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, zone="Europe/Berlin")
+    cog = make(store)
+    ctx = edit_ctx()
+
+    command(cog, "editevent", ctx, "1")
+
+    (modal,) = ctx.interaction.modals
+    berlin = START.astimezone(ZoneInfo("Europe/Berlin"))
+    assert modal.when_input.value == f"{berlin:%Y-%m-%d %H:%M}"  # 13:00, not 12:00 UTC
+    assert modal.zone_input.value == "Europe/Berlin"
+
+
+def test_a_slow_database_answers_busy_instead_of_opening_the_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1)
+
+    async def slow(event_id: int) -> Event | None:
+        await asyncio.sleep(0.1)
+        return store.events.get(event_id)
+
+    store.get = slow  # type: ignore[method-assign]
+    monkeypatch.setattr(events_module, "_PREFILL_SECONDS", 0.01)
+    cog = make(store)
+    ctx = edit_ctx()
+
+    command(cog, "editevent", ctx, "1")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "The database is slow right now. Please try `/editevent` again."
+
+
+def test_someone_who_may_not_edit_is_refused() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, host_id=500)
+    cog = make(store)
+    ctx = edit_ctx(user_id=77)
+
+    command(cog, "editevent", ctx, "1")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "Only the host or someone with Manage Events can edit this event."
+
+
+def test_someone_with_manage_events_may_edit_anyones_event() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, host_id=500)
+    cog = make(store)
+    ctx = edit_ctx(user_id=77, manage=True)
+
+    command(cog, "editevent", ctx, "1")
+
+    (modal,) = ctx.interaction.modals
+    assert isinstance(modal, EditModal)
+
+
+@pytest.mark.parametrize("status", ["cancelled", "started"])
+def test_an_event_that_is_no_longer_open_cannot_be_edited(status: str) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, status=status)
+    cog = make(store)
+    ctx = edit_ctx(manage=True)
+
+    command(cog, "editevent", ctx, "1")
+
+    assert ctx.interaction.modals == []
+    assert text(ctx) == "That event has already started or been cancelled, so it cannot be edited."
+
+
+@pytest.mark.parametrize("value", ["abc", "", "99", "404", "٣", "1" * 19])
+def test_an_unknown_foreign_or_malformed_id_cannot_be_edited(value: str) -> None:
+    store = FakeStore()
+    store.events[99] = make_event(id=99, guild_id=99)  # there, but in another server
+    cog = make(store)
+    ctx = edit_ctx(manage=True)
+
+    command(cog, "editevent", ctx, value)
+
+    assert text(ctx) == "I can't find an open event like that here."
+    assert ctx.interaction.modals == []
+
+
+def test_an_id_of_eighteen_digits_is_still_accepted() -> None:
+    big = 10**17  # eighteen digits: the longest an id can be
+    store = FakeStore()
+    store.events[big] = make_event(id=big)
+    cog = make(store)
+    ctx = edit_ctx()
+
+    command(cog, "editevent", ctx, str(big))
+
+    (modal,) = ctx.interaction.modals
+    assert isinstance(modal, EditModal) and modal.event_id == big
+
+
+def test_a_message_invocation_of_editevent_is_told_to_use_the_slash_command() -> None:
+    cog = make(FakeStore())
+    ctx = cancel_ctx()  # a message context: no interaction to show a modal in
+
+    command(cog, "editevent", ctx, "1")
+
+    assert text(ctx) == "Use the slash command `/editevent` to edit an event."
+
+
+def test_an_edit_stores_what_the_form_carries_and_redraws_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    store.rsvps[(1, 70)] = Rsvp(70, "going", 0, "")  # answered, but nothing moved: no notice
+    cog = make(store)
+    use(cog, monkeypatch)
+    channel = FakeChannel()
+    cast("Any", cog.bot).channels[22] = channel
+
+    interaction = submit_edit(
+        cog,
+        title="  Movie   night ",
+        zone="Europe/Berlin",
+        description=" Bring snacks ",
+        lead="90m",
+    )
+
+    (event_id, version, changes, reschedule) = store.edits[0]
+    assert (event_id, version, reschedule) == (1, 0, True)  # the lead moved: re-stage the job
+    assert changes.title == "Movie night"
+    assert changes.description == "Bring snacks"
+    assert changes.starts_at == START  # "3d" from now: the start did not move
+    assert changes.lead_seconds == 5400
+    assert changes.zone == "Europe/Berlin"
+    assert store.events[1].version == 1 and store.events[1].title == "Movie night"
+    assert channel.sent == []  # nothing moved, so nobody is pinged
+    (edit,) = channel.edits
+    assert isinstance(edit["embed"], discord.Embed) and edit["view"] is not None
+    assert interaction.deferred == [False]
+    assert body(interaction) == "Updated **Movie night**."
+    assert interaction.sent[0][2]["ephemeral"] is True
+
+
+def test_a_moved_start_is_announced_to_those_who_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5, version=2)
+    store.rsvps[(1, 70)] = Rsvp(70, "going", 0, "")
+    store.rsvps[(1, 71)] = Rsvp(71, "maybe", 0, "")
+    store.rsvps[(1, 72)] = Rsvp(72, "no", 0, "")
+    cog = make(store)
+    use(cog, monkeypatch)
+    channel = FakeChannel()
+    cast("Any", cog.bot).channels[22] = channel
+
+    interaction = submit_edit(cog, version=2, when="4d")
+
+    assert store.edits[0][3] is True  # moved: the job is re-staged
+    (content, kwargs) = channel.sent[0]
+    new = int((START + timedelta(days=1)).timestamp())
+    was = int(START.timestamp())
+    assert content == f"**Game night** moved to <t:{new}:F> (was <t:{was}:F>).\n<@70> <@71>"
+    allowed = kwargs["allowed_mentions"]
+    assert allowed.everyone is False and allowed.roles is False
+    assert [u.id for u in allowed.users] == [70, 71]
+    assert kwargs["nonce"] == "evedit1.3"  # the version the edit produced
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_a_huge_move_is_pinged_in_several_messages_and_capped(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    for n in range(450):
+        who = 100_000_000_000_000_000 + n
+        store.rsvps[(1, who)] = Rsvp(who, "going", 0, "")
+    cog = make(store)
+    use(cog, monkeypatch)
+    channel = FakeChannel()
+    cast("Any", cog.bot).channels[22] = channel
+
+    with caplog.at_level(logging.WARNING):
+        submit_edit(cog, when="4d")
+
+    assert len(channel.sent) == 5
+    assert "Event 1: 450 people were not pinged about the move" in [
+        r.getMessage() for r in caplog.records
+    ]
+
+
+def test_an_edit_that_changes_nothing_still_stores_and_keeps_the_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5, zone="UTC")
+    cog = make(store)
+    use(cog, monkeypatch)
+    channel = FakeChannel()
+    cast("Any", cog.bot).channels[22] = channel
+
+    interaction = submit_edit(cog, zone="UTC")
+
+    assert store.edits[0][3] is False  # neither the start nor the lead moved
+    assert store.events[1].job_id == 5 and store.events[1].version == 1
+    assert channel.sent == []
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_a_move_in_a_channel_that_cannot_hold_messages_is_only_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    store.rsvps[(1, 70)] = Rsvp(70, "going", 0, "")
+    cog = make(store)
+    use(cog, monkeypatch)
+    cast("Any", cog.bot).channels[22] = Named()  # a category, say
+
+    with caplog.at_level(logging.INFO):
+        interaction = submit_edit(cog, when="4d")
+
+    assert store.edits and store.events[1].version == 1  # the edit stands
+    assert "Event 1: no channel to announce the move in" in [r.getMessage() for r in caplog.records]
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_a_move_nobody_answered_to_is_not_announced(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    cog = make(store)
+    use(cog, monkeypatch)
+    channel = FakeChannel()
+    cast("Any", cog.bot).channels[22] = channel
+
+    interaction = submit_edit(cog, when="4d")
+
+    assert channel.sent == []
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_a_move_notice_that_fails_is_logged_and_the_edit_stands(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    store.rsvps[(1, 70)] = Rsvp(70, "going", 0, "")
+    cog = make(store)
+    use(cog, monkeypatch)
+    cast("Any", cog.bot).channels[22] = FakeChannel(fail_send=True)
+
+    with caplog.at_level(logging.INFO):
+        interaction = submit_edit(cog, when="4d")
+
+    assert store.edits and store.events[1].version == 1  # the edit itself went through
+    assert "Event 1: the channel does not take the move notice" in [
+        r.getMessage() for r in caplog.records
+    ]
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_an_edit_is_recorded_in_the_audit_log_with_what_changed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    cog = make(store)
+    use(cog, monkeypatch)
+    cast("Any", cog.bot).channels[22] = FakeChannel()
+
+    with caplog.at_level(logging.INFO, logger="aha.audit"):
+        submit_edit(cog, title="New title", when="4d", lead="2h")
+
+    (record,) = [r for r in caplog.records if r.name == "aha.audit"]
+    extra = cast("Any", record)
+    assert record.getMessage() == "Event edited"
+    assert (extra.event, extra.changed) == (
+        "events.edited",
+        ["title", "starts_at", "lead_seconds", "zone"],  # None became "UTC"
+    )
+
+
+def test_an_edit_that_loses_the_race_says_the_event_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5, version=3)
+    cog = make(store)
+    use(cog, monkeypatch)
+
+    interaction = submit_edit(cog, version=0)
+
+    assert store.edits == []
+    assert body(interaction) == (
+        "This event changed while you filled in the form. Open `/editevent` again to edit the "
+        "current version."
+    )
+
+
+def test_an_empty_optional_field_falls_back_to_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    cog = make(store)
+    use(cog, monkeypatch)
+    cast("Any", cog.bot).channels[22] = FakeChannel()
+
+    interaction = submit_edit(cog, zone=None, description=None)
+
+    changes = store.edits[0][2]
+    assert changes.zone == "UTC" and changes.description == ""
+    assert body(interaction) == "Updated **Game night**."
+
+
+def test_an_event_gone_or_closed_by_submit_time_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeStore()
+    store.events[2] = make_event(id=2, guild_id=99)
+    store.events[3] = make_event(id=3, status="started")
+    cog = make(store)
+    use(cog, monkeypatch)
+
+    for event_id, message in (
+        (404, "This event does not exist any more."),
+        (2, "This event does not exist any more."),
+        (3, "That event has already started or been cancelled, so it cannot be edited."),
+    ):
+        interaction = submit_edit(cog, event_id=event_id)
+        assert body(interaction) == message
+        assert interaction.sent[0][2]["ephemeral"] is True
+    assert store.edits == []
+
+
+def test_an_edit_without_a_store_or_in_a_dm_says_events_are_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cog = make(None, bot_db=False)
+    use(cog, monkeypatch)
+    interaction = EventInteraction(cog)
+
+    run(
+        cog.apply_edit(
+            as_interaction(interaction),
+            1,
+            0,
+            title="x",
+            when="3d",
+            zone="",
+            description="",
+            lead="1h",
+        )
+    )
+
+    assert body(interaction) == "Events need a database, which this deployment does not have."
+
+    store = FakeStore()
+    cog = make(store)
+    dm = EventInteraction(cog)
+    dm.guild_id = None
+    run(
+        cog.apply_edit(
+            as_interaction(dm), 1, 0, title="x", when="3d", zone="", description="", lead="1h"
+        )
+    )
+    assert body(dm) == "Events need a database, which this deployment does not have."
+    assert store.edits == []
+
+
+@pytest.mark.parametrize(
+    ("form", "message"),
+    [
+        ({"when": "whenever"}, "I could not read that date"),
+        ({"when": "2020-01-01 10:00"}, "The event must start at least a minute from now."),
+        ({"zone": "Mars/Base"}, "I don't know that timezone"),
+        ({"title": "   "}, "Give the event a title."),
+        ({"lead": "soon"}, "`lead` must be a length of time up to 7d, like `30m` or `1d`."),
+        ({"lead": "8d"}, "`lead` must be a length of time up to 7d, like `30m` or `1d`."),
+    ],
+)
+def test_a_bad_edit_form_changes_nothing_and_says_why_privately(
+    monkeypatch: pytest.MonkeyPatch, form: dict[str, Any], message: str
+) -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, message_id=5)
+    cog = make(store)
+    use(cog, monkeypatch)
+
+    interaction = submit_edit(cog, **form)
+
+    assert store.edits == []
+    assert body(interaction).startswith(message)
+    assert interaction.sent[0][2]["ephemeral"] is True
+
+
+def test_the_edit_form_without_the_cog_says_events_are_off() -> None:
+    interaction = submit_edit(None)
+
+    assert body(interaction) == "Events are not available right now."
+
+
+def edit_autocomplete(
+    cog: Events, current: str, *, user_id: int = 33, manage: bool = False
+) -> list[Any]:
+    interaction = EventInteraction(cog, user_id=user_id)
+    cast("Any", interaction.user).guild_permissions = discord.Permissions(manage_events=manage)
+    return cast(
+        "list[Any]", run(cast("Any", cog).edit_autocomplete(as_interaction(interaction), current))
+    )
+
+
+def test_the_edit_picker_offers_the_events_the_person_may_edit() -> None:
+    store = FakeStore()
+    store.events[1] = make_event(id=1, title="Mine")
+    store.events[2] = make_event(id=2, title="Theirs", host_id=500)
+    cog = make(store)
+
+    assert [c.value for c in edit_autocomplete(cog, "")] == ["1"]
+    assert [c.value for c in edit_autocomplete(cog, "", manage=True)] == ["1", "2"]
+    assert [c.value for c in edit_autocomplete(cog, "THEI", manage=True)] == ["2"]
+    assert edit_autocomplete(cog, "zzz", manage=True) == []
+
+
+def test_the_edit_picker_is_empty_without_a_store_or_outside_a_server() -> None:
+    assert edit_autocomplete(make(None, bot_db=False), "") == []
+    cog = make(FakeStore())
+    interaction = EventInteraction(cog)
+    interaction.guild_id = None
+    assert run(cast("Any", cog).edit_autocomplete(as_interaction(interaction), "")) == []
+
+
 # ----------------------------------------------------------------------------- the card message
 
 
 class FakeChannel(discord.abc.Messageable):
-    def __init__(self, fail_fetch: Exception | None = None) -> None:
+    def __init__(self, fail_fetch: Exception | None = None, *, fail_send: bool = False) -> None:
         self.fail_fetch = fail_fetch
+        self.fail_send = fail_send
         self.edits: list[dict[str, Any]] = []
+        self.sent: list[tuple[str | None, dict[str, Any]]] = []
 
     async def _get_channel(self) -> Any:  # pragma: no cover - not used
         return self
+
+    async def send(self, content: str | None = None, **kwargs: Any) -> Any:
+        if self.fail_send:
+            raise http_error()
+        self.sent.append((content, kwargs))
+        return None
 
     async def fetch_message(self, message_id: int) -> Any:
         if self.fail_fetch is not None:
@@ -1232,6 +1788,9 @@ def test_the_commands_are_guarded() -> None:
     names = {check.__qualname__.split(".")[0] for check in event.checks}
     assert "guild_only" in names and "has_permissions" in names
     assert Events.event.extras["category"] == "Info"
+    edit_names = {check.__qualname__.split(".")[0] for check in Events.editevent.checks}
+    assert "guild_only" in edit_names
+    assert Events.editevent.extras["category"] == "Info"
     assert isinstance(Events.cancelevent.callback, Callable)  # type: ignore[arg-type]
 
 
