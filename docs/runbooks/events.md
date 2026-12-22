@@ -8,7 +8,7 @@ are in `src/aha/cogs/events.py` and `src/aha/eventstore.py`; the privacy side is
 
 | Part | What it holds |
 |------|---------------|
-| `events` | One row per event: server, channel, card message, host, title, description, start, reminder lead, status (`open`, `cancelled`, `started`), language and the id of its live job. |
+| `events` | One row per event: server, channel, card message, host, title, description, start, reminder lead, status (`open`, `cancelled`, `started`), language, the IANA zone the host typed (`NULL` for events from before #200, shown in UTC), the edit counter `version` and the id of its live job. |
 | `event_rsvps` | One row per person per event: going, maybe or no, guests (0 to 9) and a note (200 characters). Deleted with the event. |
 | `scheduled_jobs` (kind `event`) | One live job per event, with the server id only: the reminder, then the start, then the purge. |
 | The card | An embed with three buttons (`aha:rsvp:<answer>:<event id>`). It is redrawn from the database on every answer, so nothing about an event lives in a process. |
@@ -16,6 +16,24 @@ are in `src/aha/cogs/events.py` and `src/aha/eventstore.py`; the privacy side is
 An event moves `open` -> `started` (or `cancelled`) and is deleted a week after the start (or the
 cancellation). Each step is a compare-and-swap on `events.job_id`: a job delivered twice, or one that
 belongs to an event that moved on, does nothing the second time.
+
+## Editing an event
+
+`/editevent` (the host, or anyone with Manage Events) opens a form prefilled with what the event
+stores: title, start, description, reminder lead and the zone the host typed. The form carries only
+the event id and the `version` it was prefilled from; the submit re-reads and re-validates
+everything. The edit is one transaction under `FOR UPDATE`: when `version` no longer matches, the
+editor is told the event changed meanwhile and can open `/editevent` again — two people editing the
+same event at the same moment, exactly one wins.
+
+When the start or the lead moved, the live job is deleted and re-staged by the same rule as at
+create (a reminder when it is still more than a minute away, the start otherwise), and the channel
+gets one notice that mentions those who answered Going or Maybe. The notice carries the event id and
+the new `version` as its nonce, so a redelivery does not ping twice; a notice Discord refuses is
+logged (`Event N: the channel does not take the move notice`) and the edit stands. A race with the
+scheduler is benign: `deliver` re-reads the event and returns when its `job_id` is no longer the
+job's, and a reminder for the old time that is already past its check can still go out — rare,
+accepted.
 
 ## When something looks wrong
 
@@ -29,6 +47,8 @@ belongs to an event that moved on, does nothing the second time.
 - **Clicks say "This event does not exist any more".** The event was purged, or its host used
   `/forgetme` (that deletes the events they host).
 - **`/event` says events need a database.** The pod runs without `DATABASE_URL`.
+- **An edit says the event changed while the form was open.** Someone edited it in between: the
+  `version` the form carried is stale. Opening `/editevent` again shows the current values.
 - **A job for an event shows as dead in `scheduled_jobs`.** `kind = 'event'` jobs are retried with
   back-off if Discord is down; one that keeps failing is kept dead for a week for debugging.
 

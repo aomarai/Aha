@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from aha.db import Database
@@ -21,6 +21,8 @@ from aha.db import Database
 __all__ = [
     "KIND",
     "Event",
+    "EventChanges",
+    "EventConflictError",
     "EventLimitError",
     "EventStore",
     "Rsvp",
@@ -45,6 +47,21 @@ class EventLimitError(Exception):
         self.limit = limit
 
 
+class EventConflictError(Exception):
+    """The event moved on between the read that prefilled the edit form and its submit (#200)."""
+
+
+@dataclass(frozen=True, slots=True)
+class EventChanges:
+    """The editable fields of an event, as one edit replaces them (#200)."""
+
+    title: str
+    description: str
+    starts_at: datetime
+    lead_seconds: int
+    zone: str | None
+
+
 @dataclass(frozen=True, slots=True)
 class Event:
     """One event."""
@@ -61,6 +78,10 @@ class Event:
     #: ``open``, ``cancelled`` or ``started``.
     status: str
     locale: str
+    #: The IANA zone the host typed, or ``None`` for events created before #200 (shown in UTC).
+    zone: str | None
+    #: Optimistic-concurrency version, bumped by every edit (#200).
+    version: int
     #: The live ``scheduled_jobs`` row, or ``None`` when the chain ended.
     job_id: int | None
 
@@ -91,7 +112,7 @@ class Summary:
 
 _COLUMNS = (
     "e.id, e.guild_id, e.channel_id, e.message_id, e.host_id, e.title, e.description, "
-    "e.starts_at, e.lead_seconds, e.status, e.locale, e.job_id"
+    "e.starts_at, e.lead_seconds, e.status, e.locale, e.zone, e.version, e.job_id"
 )
 
 _PURGE_HOST = "DELETE FROM events WHERE host_id = $1 RETURNING job_id"
@@ -111,6 +132,8 @@ def _event(row: Any) -> Event:
         lead_seconds=row["lead_seconds"],
         status=row["status"],
         locale=row["locale"],
+        zone=row["zone"],
+        version=row["version"],
         job_id=row["job_id"],
     )
 
@@ -148,6 +171,7 @@ class EventStore:
         starts_at: datetime,
         lead_seconds: int,
         locale: str,
+        zone: str,
         run_at: datetime,
         payload: dict[str, Any],
         guild_limit: int,
@@ -176,8 +200,8 @@ class EventStore:
             event_id = int(
                 await conn.fetchval(
                     "INSERT INTO events (guild_id, channel_id, host_id, title, description, "
-                    "starts_at, lead_seconds, locale) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) "
-                    "RETURNING id",
+                    "starts_at, lead_seconds, locale, zone) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
                     guild_id,
                     channel_id,
                     host_id,
@@ -186,11 +210,73 @@ class EventStore:
                     starts_at,
                     lead_seconds,
                     locale,
+                    zone,
                 )
             )
             job_id = await _enqueue(conn, event_id, guild_id, run_at, payload)
             await conn.execute("UPDATE events SET job_id = $2 WHERE id = $1", event_id, job_id)
         return event_id
+
+    async def edit(
+        self, event_id: int, version: int, changes: EventChanges, reschedule: bool
+    ) -> Event | None:
+        """Apply one edit to an open event, unless its version moved on meanwhile (#200).
+
+        ``version`` is the version the editor read: when it differs, the event was edited between
+        that read and this call and :class:`EventConflictError` is raised, so two people editing at
+        once can never silently overwrite each other. ``None`` when the event is not open any more.
+
+        Everything happens in one transaction under ``FOR UPDATE``. When ``reschedule``, the live
+        job is deleted and the first stage of the new chain takes its place, by the same rule as
+        :meth:`create`'s caller: a reminder when it is still more than a minute away, the start
+        otherwise.
+        """
+        async with self._db.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                f"SELECT {_COLUMNS} FROM events e WHERE e.id = $1 AND e.status = 'open' FOR UPDATE",
+                event_id,
+            )
+            if row is None:
+                return None
+            if row["version"] != version:
+                raise EventConflictError(f"event {event_id} moved past version {version}")
+            await conn.execute(
+                "UPDATE events SET title = $2, description = $3, starts_at = $4, "
+                "lead_seconds = $5, zone = $6, version = version + 1 WHERE id = $1",
+                event_id,
+                changes.title,
+                changes.description,
+                changes.starts_at,
+                changes.lead_seconds,
+                changes.zone,
+            )
+            job_id = row["job_id"]
+            if reschedule:
+                if job_id is not None:
+                    await conn.execute("DELETE FROM scheduled_jobs WHERE id = $1", job_id)
+                remind_at = changes.starts_at - timedelta(seconds=changes.lead_seconds)
+                now = datetime.now(UTC)
+                stage, run_at = (
+                    ("remind", remind_at)
+                    if remind_at > now + timedelta(minutes=1)
+                    else ("start", changes.starts_at)
+                )
+                job_id = await _enqueue(conn, event_id, row["guild_id"], run_at, {"stage": stage})
+                await conn.execute(
+                    "UPDATE events SET job_id = $2 WHERE id = $1",
+                    event_id,
+                    job_id,
+                )
+        return replace(
+            _event(row),
+            title=changes.title,
+            description=changes.description,
+            starts_at=changes.starts_at,
+            lead_seconds=changes.lead_seconds,
+            zone=changes.zone,
+            version=int(row["version"]) + 1,
+            job_id=job_id,
+        )
 
     async def set_message(self, event_id: int, message_id: int) -> None:
         """Remember the message that shows the event."""

@@ -383,12 +383,14 @@ def test_the_cog_builds_its_store_from_the_bots_database_unless_given_one() -> N
 
 
 def test_every_command_without_a_database_answers_privately_in_the_language() -> None:
-    for name in ("event", "events", "myevents", "cancelevent"):
+    for name in ("event", "events", "myevents", "cancelevent", "editevent"):
         cog = make(None, bot_db=False)
         ctx = StubContext()
         ctx.interaction = EventInteraction(None)
         german(ctx.interaction)
-        args = ("1h",) if name == "event" else ("1",) if name == "cancelevent" else ()
+        args = (
+            ("1h",) if name == "event" else ("1",) if name in ("cancelevent", "editevent") else ()
+        )
 
         command(cog, name, ctx, *args)
 

@@ -100,8 +100,8 @@ INVENTORY: dict[str, TableData] = {
             "until the event is over: a week after it starts the event and everyone's answers are "
             "deleted, a cancelled event is deleted the same way; deleted at once by /forgetme "
             "(the events you host), and a server's events are deleted when the bot has been out "
-            "of that server for 30 days; only the title, description, time, channel and who "
-            "hosts it are kept"
+            "of that server for 30 days; only the title, description, time, the timezone you "
+            "typed, channel and who hosts it are kept"
         ),
         purpose="to let people sign up for an event and remind those who did",
         policy="until-event+7d",

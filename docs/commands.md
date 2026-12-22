@@ -35,6 +35,18 @@ Usage: `/cancelevent <event>`
 
 *cooldown: 1 per 5 s per user; servers only.*
 
+### `/editevent`
+
+Edit one of your events.
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `event` | yes | The event to edit. |
+
+Usage: `/editevent <event>`
+
+*cooldown: 1 per 5 s per user; servers only.*
+
 ### `/event`
 
 Create an event people can sign up for.
