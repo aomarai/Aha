@@ -182,7 +182,12 @@ def ctx_in(
     channel: FakeVoiceChannel | None, *, manage_channels: bool = False, with_me: bool = True
 ) -> StubContext:
     ctx = StubContext()
-    ctx.guild = Named(id=11, me=Named(id=1) if with_me else None)
+    me = Named(id=1) if with_me else None
+
+    async def fetch_member(member_id: int) -> Any:
+        return me
+
+    ctx.guild = Named(id=11, me=me, fetch_member=fetch_member)
     ctx.author = Named(
         id=33,
         display_name="Sam",
@@ -256,6 +261,28 @@ def test_join_checks_connect_and_speak_in_the_callers_channel() -> None:
         run(make(audio), Voice.join, ctx)
         assert text(ctx) == "I need Connect and Speak in **Secret \\*room\\*** to join it."
     assert audio.joined == []
+
+
+def test_join_fetches_a_fresh_member_when_the_cached_one_lacks_permissions() -> None:
+    audio = FakeAudio()
+    channel = FakeVoiceChannel(name="General")
+
+    def permissions_for(obj: Any, /) -> discord.Permissions:
+        # The cached member (id 1) predates the role grant; the fresh fetch has it.
+        if obj.id == 99:
+            return discord.Permissions(connect=True, speak=True)
+        return discord.Permissions.none()
+
+    channel.permissions_for = permissions_for  # type: ignore[method-assign]
+    ctx = ctx_in(channel)
+
+    async def fetch_member(member_id: int) -> Any:
+        return Named(id=99)
+
+    cast("Any", ctx.guild).fetch_member = fetch_member
+
+    run(make(audio), Voice.join, ctx)
+    assert audio.joined == [channel]
 
 
 def test_join_skips_the_permission_check_when_the_bot_member_is_not_cached() -> None:

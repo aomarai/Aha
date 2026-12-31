@@ -74,6 +74,15 @@ async def precheck(
     locale = locale_of(ctx)
     permissions = channel.permissions_for(guild.me) if guild.me else None
     if permissions is not None and not (permissions.connect and permissions.speak):
+        # The member cache may be stale (the bot's role was granted while it was offline),
+        # so fetch the member fresh and re-check before refusing.
+        try:
+            fresh = await guild.fetch_member(guild.me.id) if guild.me else None
+        except discord.HTTPException:
+            fresh = None
+        if fresh is not None:
+            permissions = channel.permissions_for(fresh)
+    if permissions is not None and not (permissions.connect and permissions.speak):
         message = t("voice.missing_permissions", locale, channel=plain(channel.name))
         await reply(ctx, embed=embeds.error(message), ephemeral=True)
         return None
