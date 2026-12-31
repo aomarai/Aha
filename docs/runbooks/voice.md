@@ -58,9 +58,11 @@ YouTube changes break extraction regularly; the fix is a newer `youtube-source` 
    `python3 apps/aha-staging/regenerate.py` and commit **only** the regenerated staging files (leave
    `apps/aha/lavalink.yaml` out of this PR, or production would take the new plugin at the same
    time). Merge it.
-2. Argo restarts the staging node. The plugin is downloaded from `maven.lavalink.dev` at start, so
-   the node needs egress to it (the NetworkPolicy allows public TCP 443). Confirm in the node's log:
-   `Loaded 'youtube-plugin-<version>.jar'`.
+2. Wait for Argo to sync the `aha-lavalink` ConfigMap, then restart the node: the config is mounted
+   with `subPath`, so a ConfigMap change does not reach the running pod. Delete the pod
+   (`kubectl -n aha-staging delete pod -l app=aha-lavalink`); the Deployment recreates it, and the
+   plugin is downloaded from `maven.lavalink.dev` at start (the NetworkPolicy allows public TCP
+   443). Confirm in the node's log: `Loaded 'youtube-plugin-<version>.jar'`.
 3. In the test server run `/play` with any video and check that it plays.
 4. **Then production, in a second PR** that changes `apps/aha/lavalink.yaml`. Check the log line and
    a `/play` again.
